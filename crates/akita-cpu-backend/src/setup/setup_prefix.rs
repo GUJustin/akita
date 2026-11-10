@@ -136,7 +136,9 @@ where
     }
 
     fields[..full_prefix_field_len]
-        .chunks_exact(D)
+        .as_chunks::<D>()
+        .0
+        .iter()
         .map(|coeffs| {
             let mut ring = CyclotomicRing::zero();
             ring.coefficients_mut().copy_from_slice(coeffs);

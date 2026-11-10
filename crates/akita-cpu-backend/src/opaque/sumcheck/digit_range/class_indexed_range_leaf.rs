@@ -653,7 +653,9 @@ mod tests {
             reference_eq.bind(challenge);
             let fold_context = F::precompute(challenge);
             dense = dense
-                .chunks_exact(2)
+                .as_chunks::<2>()
+                .0
+                .iter()
                 .map(|pair| F::fold_one(&fold_context, pair[0], pair[1]))
                 .collect();
         }

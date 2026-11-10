@@ -150,7 +150,9 @@ impl<'a> OctetClassReader<'a> {
         let mut classes = Vec::with_capacity(octets.len());
         classes.extend(
             self.encoded[W * octets.start.min(whole)..W * whole]
-                .chunks_exact(W)
+                .as_chunks::<W>()
+                .0
+                .iter()
                 .map(|bytes| self.word_class::<W>(little_endian_word(bytes))),
         );
         // The encoding stops at the last live digit, so the final octet may be
@@ -220,7 +222,7 @@ fn octet_pair_class_weights<E: Field>(
                 let start = tile * HISTOGRAM_TILE_PAIRS;
                 let end = (start + HISTOGRAM_TILE_PAIRS).min(live_pairs);
                 let classes = reader.classes(2 * start..2 * end);
-                for (pair, classes) in (start..end).zip(classes.chunks_exact(2)) {
+                for (pair, classes) in (start..end).zip(classes.as_chunks::<2>().0.iter()) {
                     let (even, odd) = (usize::from(classes[0]), usize::from(classes[1]));
                     if even | odd == 0 {
                         continue;
@@ -612,7 +614,7 @@ mod histogram_tests {
 
         let mut expected = vec![[F::zero(); 2]; num_classes];
         let classes = reader.classes(0..2 * live_pairs);
-        for (pair, classes) in classes.chunks_exact(2).enumerate() {
+        for (pair, classes) in classes.as_chunks::<2>().0.iter().enumerate() {
             let even = usize::from(classes[0]);
             let odd = usize::from(classes[1]);
             if even | odd == 0 {

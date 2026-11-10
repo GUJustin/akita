@@ -314,7 +314,9 @@ fn assert_q32_exact_cache_matches_ring_arithmetic<const D: usize>() {
         .mat_vec_i16::<F>(16, ROWS, &rhs)
         .expect("exact matvec");
     let expected = matrix
-        .chunks_exact(COLS)
+        .as_chunks::<COLS>()
+        .0
+        .iter()
         .map(|row| {
             row.iter()
                 .zip(&rhs)
@@ -424,7 +426,9 @@ fn assert_q128_exact_cache_matches_ring_arithmetic<const D: usize>() {
         actual
     );
     let expected = matrix
-        .chunks_exact(COLS)
+        .as_chunks::<COLS>()
+        .0
+        .iter()
         .map(|row| {
             row.iter()
                 .zip(&rhs)

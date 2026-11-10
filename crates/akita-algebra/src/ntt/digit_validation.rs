@@ -54,10 +54,12 @@ unsafe fn i16_values_in_balanced_range_avx2(values: &[i16], bound: i16) -> bool 
         )
     };
 
-    let mut blocks = values.chunks_exact(LANES * VECTORS_PER_BLOCK);
-    for block in &mut blocks {
+    let (blocks, tail) = values.as_chunks::<{ LANES * VECTORS_PER_BLOCK }>();
+    for block in blocks {
         let any = block
-            .chunks_exact(LANES)
+            .as_chunks::<LANES>()
+            .0
+            .iter()
             .fold(_mm256_setzero_si256(), |any, chunk| {
                 _mm256_or_si256(any, violations(chunk))
             });
@@ -65,14 +67,14 @@ unsafe fn i16_values_in_balanced_range_avx2(values: &[i16], bound: i16) -> bool 
             return false;
         }
     }
-    let mut vectors = blocks.remainder().chunks_exact(LANES);
-    for chunk in &mut vectors {
+    let (vectors, tail) = tail.as_chunks::<LANES>();
+    for chunk in vectors {
         let any = violations(chunk);
         if _mm256_testz_si256(any, any) == 0 {
             return false;
         }
     }
-    scalar_i16_values_in_balanced_range(vectors.remainder(), bound)
+    scalar_i16_values_in_balanced_range(tail, bound)
 }
 
 #[cfg(test)]

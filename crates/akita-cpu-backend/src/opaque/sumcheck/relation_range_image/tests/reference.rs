@@ -44,7 +44,9 @@ impl Reference {
     fn bind(&mut self, challenge: F) {
         for table in [&mut self.witness, &mut self.linear, &mut self.range] {
             *table = table
-                .chunks_exact(2)
+                .as_chunks::<2>()
+                .0
+                .iter()
                 .map(|pair| pair[0] + challenge * (pair[1] - pair[0]))
                 .collect();
         }

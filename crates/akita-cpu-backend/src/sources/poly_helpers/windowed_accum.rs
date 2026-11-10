@@ -222,7 +222,9 @@ pub(super) fn windowed_mul_acc<const D: usize>(
             *complement = !digit;
         }
         let windows = acc
-            .chunks_exact_mut(WINDOW)
+            .as_chunks_mut::<WINDOW>()
+            .0
+            .iter_mut()
             .zip(challenge.words.chunks_exact(challenge.words_per_window))
             .zip(&challenge.corrections);
         for ((acc_window, words), &correction) in windows {
@@ -526,7 +528,9 @@ mod x86 {
         wide.head.copy_from_slice(&wide.plane[..WINDOW]);
         let sources = (&raw const wide).cast::<i16>();
         let gathers = acc
-            .chunks_exact_mut(GATHER)
+            .as_chunks_mut::<GATHER>()
+            .0
+            .iter_mut()
             .zip(challenge.words.chunks_exact(challenge.words_per_window));
         for (acc_lanes, words) in gathers {
             let (once, twice) = words.split_at(challenge.once_words);

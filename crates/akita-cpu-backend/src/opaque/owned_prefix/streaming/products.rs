@@ -63,7 +63,9 @@ pub(super) fn products<F: Field + CanonicalEncoding, const D: usize>(
                         }
                         let mut digits = vec![[0i16; D]; columns];
                         for (coefficients, planes) in coefficients
-                            .chunks_exact(D)
+                            .as_chunks::<D>()
+                            .0
+                            .iter()
                             .zip(digits.chunks_exact_mut(shape.digits))
                         {
                             CyclotomicRing::<F, D>::from_slice(coefficients)

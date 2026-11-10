@@ -144,7 +144,9 @@ mod fold_tests {
             .collect::<Vec<_>>();
         let challenge = F::from_u64(29);
         let expected = original
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|pair| pair[0] + challenge * (pair[1] - pair[0]))
             .collect::<Vec<_>>();
         let mut folded = original;

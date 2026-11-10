@@ -95,7 +95,9 @@ fn assert_independent_rounds(
         for point in 0..=roots.len() {
             let x = F::from_u64(point as u64);
             let expected: F = table
-                .chunks_exact(2)
+                .as_chunks::<2>()
+                .0
+                .iter()
                 .zip(&weights)
                 .map(|(pair, &weight)| {
                     let folded = (F::one() - x) * pair[0] + x * pair[1];
@@ -111,7 +113,9 @@ fn assert_independent_rounds(
         let r = F::from_u64(5 * round as u64 + 71);
         normalized_claim = constant + message.evaluate_nonconstant_terms(r);
         table = table
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|pair| (F::one() - r) * pair[0] + r * pair[1])
             .collect();
         prover.ingest_challenge(round, r);

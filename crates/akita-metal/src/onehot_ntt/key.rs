@@ -75,7 +75,7 @@ impl DeviceOneHotNttKey {
         })?;
         transformed.resize(len, 0);
         let prepare_ring = |(out, ring): (&mut [u32], &[Prime128OffsetA7F7])| {
-            for (limb, out) in out.chunks_exact_mut(D).enumerate() {
+            for (limb, out) in out.as_chunks_mut::<D>().0.iter_mut().enumerate() {
                 let mut values = std::array::from_fn(|i| {
                     let value =
                         (ring[i].to_canonical_u128() >> (limb * LIMB_BITS)) & u128::from(u16::MAX);
@@ -100,9 +100,11 @@ impl DeviceOneHotNttKey {
         }
         #[cfg(not(feature = "parallel"))]
         transformed
-            .chunks_exact_mut(D * LIMBS)
-            .zip(coefficients.chunks_exact(D))
-            .for_each(prepare_ring);
+            .as_chunks_mut::<{ D * LIMBS }>()
+            .0
+            .iter_mut()
+            .zip(coefficients.as_chunks::<D>().0.iter())
+            .for_each(|(out, ring)| prepare_ring((out, ring)));
         let tables = transform_tables(prime, &twiddles);
         Ok(Self {
             coefficient_count: coefficients.len(),

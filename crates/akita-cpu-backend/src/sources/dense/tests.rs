@@ -207,8 +207,10 @@ fn dense_ring_constructor_preserves_the_entire_commitment_source_and_bound_scan(
             evals[num_rings * D - 2] = -F::from_u64(reach);
             evals[num_rings * D - 1] = F::from_u64(reach);
             let rings = evals
-                .chunks_exact(D)
-                .map(|chunk| CyclotomicRing::<F, D>::from_coefficients(chunk.try_into().unwrap()))
+                .as_chunks::<D>()
+                .0
+                .iter()
+                .map(|chunk| CyclotomicRing::<F, D>::from_coefficients(*chunk))
                 .collect::<Vec<_>>();
             let poly = DensePoly::<F>::from_ring_coeffs(rings.clone()).unwrap();
 

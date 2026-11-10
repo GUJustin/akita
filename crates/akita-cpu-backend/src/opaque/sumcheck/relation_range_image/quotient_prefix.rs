@@ -156,7 +156,12 @@ impl<E: Field> CoefficientRelationMoments<E> {
         );
         for (mass, weight) in masses {
             debug_assert_eq!(mass.len(), weight.len());
-            for (mass, weight) in mass.chunks_exact(2).zip(weight.chunks_exact(2)) {
+            for (mass, weight) in mass
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .zip(weight.as_chunks::<2>().0.iter())
+            {
                 rel.at_one += mass[1] * weight[1];
                 rel.quadratic += (mass[1] - mass[0]) * (weight[1] - weight[0]);
             }
@@ -454,7 +459,7 @@ fn scan_lanes<E: Field + Unreduced + 'static, const DIGIT_BITS: usize>(
 
             if split_pairs {
                 let first_pair = lane * (quads_per_lane / 2);
-                for (pair_offset, pair) in lane_classes.chunks_exact(2).enumerate() {
+                for (pair_offset, pair) in lane_classes.as_chunks::<2>().0.iter().enumerate() {
                     let pair_index = first_pair + pair_offset;
                     let weight = layout.eq_low[pair_index & low_mask]
                         * layout.eq_high[pair_index >> low_bits];

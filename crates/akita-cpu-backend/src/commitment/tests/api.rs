@@ -459,7 +459,9 @@ fn commitment_bytes_ignore_opening_method_and_profiles_reject_tensor_sources() {
         .unwrap();
     let mut source_digits = Vec::new();
     for coefficients in evaluations
-        .chunks_exact(D)
+        .as_chunks::<D>()
+        .0
+        .iter()
         .take(canonical.blocks().positions_per_block)
     {
         let digits = canonical.inner().digits;

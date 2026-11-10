@@ -370,7 +370,7 @@ where
     let row_count = coeffs.len() / D;
     let weights = relation_row_weights(eq_tau1, *row_idx, row_count)?;
     let mut batch = WeightedRowBatch::new(&alpha_pows);
-    for (row, &weight) in coeffs.chunks_exact(D).zip(weights) {
+    for (row, &weight) in coeffs.as_chunks::<D>().0.iter().zip(weights) {
         batch.push(row, weight);
     }
     *acc += batch.finish();

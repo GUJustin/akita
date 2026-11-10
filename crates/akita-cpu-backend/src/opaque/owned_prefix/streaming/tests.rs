@@ -45,7 +45,7 @@ fn wider_blocks_reuse_matching_rows_and_skip_cached_source() {
     .unwrap();
     assert_eq!(seed_image, expected);
     let mut actual = vec![F::zero(); expected.len()];
-    for (i, ring) in actual.chunks_exact_mut(64).enumerate() {
+    for (i, ring) in actual.as_chunks_mut::<64>().0.iter_mut().enumerate() {
         let index = wide
             .cached_ring(narrow, i / wide.rows, i % wide.rows, n)
             .unwrap();

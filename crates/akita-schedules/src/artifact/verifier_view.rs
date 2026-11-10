@@ -166,12 +166,7 @@ impl ValidatedScheduleCatalog {
                 "verifier catalog identities are not whole digests".into(),
             ));
         }
-        let row_digests = artifact
-            .row_digests
-            .chunks_exact(32)
-            // `chunks_exact(32)` yields 32-byte slices, so the conversion holds.
-            .map(|digest| <[u8; 32]>::try_from(digest).unwrap_or_default())
-            .collect::<Vec<_>>();
+        let row_digests = artifact.row_digests.as_chunks::<32>().0.to_vec();
         if row_digests.is_empty()
             || row_digests.len() > MAX_TRUSTED_CATALOG_ROWS
             || artifact.rows.is_empty()

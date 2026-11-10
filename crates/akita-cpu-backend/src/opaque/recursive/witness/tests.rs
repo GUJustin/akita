@@ -238,7 +238,7 @@ fn suffix_opening_views_share_packed_digit_storage() {
         opening.padded_ring_elems,
         <RecursiveWitnessFlat as RootPolyShape<F, D>>::num_ring_elems(&witness)
     );
-    for (index, chunk) in digits.chunks_exact(D).enumerate() {
+    for (index, chunk) in digits.as_chunks::<D>().0.iter().enumerate() {
         assert_eq!(opening.ring_elem(index).unwrap().as_slice(), chunk);
     }
 
