@@ -235,6 +235,70 @@ kernel void akita_k256_panel_d128_radix26(
     if (active1) k256_d128_store<C>(partials, b, p, task1, rank_row, part, lane);
 }
 
+// One D256 task per SIMD, with two four-coefficient accumulators per lane.
+// TASKS=32 uses 1024 threads; the capability fallback uses 16 tasks/512 threads.
+// Both load the same two-position 10 KiB tile and normalize <=16 monomials.
+template <uint C, uint TASKS>
+kernel void akita_k256_panel_d256_radix26(
+    device const jolt::Fp128<C>* matrix [[buffer(0)]],
+    device const uchar* hot [[buffer(1)]],
+    device jolt::Fp128<C>* partials [[buffer(2)]],
+    constant OneHotPanelParams& p [[buffer(3)]],
+    device const ulong* zero_masks [[buffer(4)]],
+    uint tid [[thread_index_in_threadgroup]], uint group [[threadgroup_position_in_grid]]) {
+    threadgroup uint digits[2560];
+    uint stream = group % p.streams;
+    uint part = (group / p.streams) % 16u;
+    uint rank_row = group / (p.streams * 16u);
+    uint lane = tid & 31u, task = stream * TASKS + (tid >> 5u);
+    bool active = task < p.columns * p.blocks;
+    uint block = task / p.columns, column = task % p.columns;
+    uint per_part = p.positions / 16u;
+    ulong first_position = ulong(part) * per_part;
+    ulong matrix_cursor = (ulong(rank_row) * p.positions + first_position) * 256ul;
+    uint4 lower(lane, lane + 32u, lane + 64u, lane + 96u);
+    uint4 upper = lower + uint4(128u);
+    K256Radix26Accumulator a = k256_radix26_zero(), b = k256_radix26_zero();
+    for (uint tile = 0u; tile < per_part / 2u; tile++) {
+        // All 512 words are written once, including when the group has 1024 lanes.
+        if (tid < 512u) k256_radix26_load(digits, tid, matrix[matrix_cursor + tid].limb);
+        metal::threadgroup_barrier(metal::mem_flags::mem_threadgroup);
+        uint digit = 0u; bool selected = false;
+        if (active && lane < 2u) {
+            ulong row = ulong(block) * p.positions + first_position + ulong(tile) * 2ul + lane;
+            if (row < p.prefix_rows) {
+                digit = uint(hot[row * p.columns + column]);
+                selected = digit != 0u || ((zero_masks[row] >> column) & 1ul) != 0ul;
+            }
+        }
+        uint selected_mask = uint(metal::simd_ballot(selected).operator unsigned long());
+        while (selected_mask != 0u) {
+            uint source = metal::ctz(selected_mask);
+            uint4 shift(metal::simd_shuffle(digit, source));
+            uint4 offset(source * 256u);
+            k256_radix26_accumulate<0>(a, digits, 512u,
+                offset + ((lower - shift) & uint4(255u)), lower >= shift);
+            k256_radix26_accumulate<0>(b, digits, 512u,
+                offset + ((upper - shift) & uint4(255u)), upper >= shift);
+            selected_mask &= selected_mask - 1u;
+        }
+        if ((tile & 7u) == 7u) {
+            k256_radix26_normalize<C>(a);
+            k256_radix26_normalize<C>(b);
+        }
+        metal::threadgroup_barrier(metal::mem_flags::mem_threadgroup);
+        matrix_cursor += 512ul;
+    }
+    if (active) {
+        uint base = part * p.output_coefficients
+            + ((column * p.blocks + block) * p.rank + rank_row) * 256u + lane;
+        for (uint component = 0u; component < 4u; component++) {
+            partials[base + component * 32u] = k256_radix26_reduce<C>(a, component);
+            partials[base + 128u + component * 32u] = k256_radix26_reduce<C>(b, component);
+        }
+    }
+}
+
 template <uint C>
 kernel void akita_k256_panel_reduce(
     device const jolt::Fp128<C>* partials [[buffer(0)]],

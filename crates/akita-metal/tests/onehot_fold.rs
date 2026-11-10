@@ -12,6 +12,7 @@ fn windowed_root_fold_matches_negacyclic_monomials() {
     let metal = AkitaMetal::new().expect("Metal shaders");
     check_root_fold::<512>(&metal, &[16, 256]);
     check_root_fold::<128>(&metal, &[256]);
+    check_root_fold::<256>(&metal, &[256]);
 }
 
 fn check_root_fold<const D: usize>(metal: &AkitaMetal, kinds: &[usize]) {
@@ -169,6 +170,7 @@ fn retained_coefficient_packing_matches_cpu_onehot() {
         ],
     );
     check_packing::<128>(&metal, &[(256, 131072, 32769, &[64])]);
+    check_packing::<256>(&metal, &[(256, 65536, 32769, &[64])]);
 }
 
 fn check_packing<const D: usize>(metal: &AkitaMetal, cases: &[(usize, usize, usize, &[usize])]) {

@@ -1,4 +1,4 @@
-//! Integer root folding of K16/D512 and K256/D128/D512 sources by sparse ring challenges.
+//! Integer root folding of K16/D512 and K256/D128/D256/D512 sources by sparse ring challenges.
 
 use std::{ops::Range, time::Duration};
 
@@ -79,10 +79,12 @@ impl<'a> OneHotFoldWorkspace<'a> {
         } = shape;
         let count = checked::product([num_columns, blocks_per_column])
             .ok_or_else(|| AkitaMetalError::Shape("fold challenge count overflows".into()))?;
-        if !matches!((one_hot_k, ring_dimension), (16, 512) | (256, 128 | 512))
-            || checked::product([num_positions, ring_dimension])
-                .and_then(|fields| checked::exact_div(fields, one_hot_k))
-                .is_none_or(|rows| rows == 0)
+        if !matches!(
+            (one_hot_k, ring_dimension),
+            (16, 512) | (256, 128 | 256 | 512)
+        ) || checked::product([num_positions, ring_dimension])
+            .and_then(|fields| checked::exact_div(fields, one_hot_k))
+            .is_none_or(|rows| rows == 0)
             || num_positions == 0
             || blocks_per_column == 0
             || !(1..=64).contains(&num_columns)

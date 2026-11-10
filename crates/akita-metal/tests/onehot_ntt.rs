@@ -24,6 +24,7 @@ fn row_major_commitments_preserve_zeros_prefixes_and_reconstruction_boundaries()
         ],
     );
     check_shapes::<128>(&metal, &[(64, 4, 1, 256, 2), (1024, 4, 1, 256, 19)]);
+    check_shapes::<256>(&metal, &[(64, 2, 1, 256, 2), (1024, 2, 1, 256, 19)]);
     // Failure after an earlier chunk may have completed must not publish a
     // partially initialized source. This adds no new proof fixture.
     let failed = DeviceK16Sources::from_row_major_producer(

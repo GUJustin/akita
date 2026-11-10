@@ -1,14 +1,16 @@
 //! Bounded K256 radix26 panels over a borrowed raw setup key.
 //!
 //! D128 uses the donor four-position/32-task schedule with the canonical rank4
-//! setup; D512 retains the held one-position/16-task schedule. Both share the
+//! setup; D256 uses two positions and one task per SIMD, with a capability-only
+//! 32-task/1024-thread to 16-task/512-thread fallback. D512 retains the
+//! one-position/16-task schedule. All share the
 //! current field reduction and explicit committed-zero source representation.
 use std::time::Duration;
 
 use akita_error::checked;
 use bytemuck::{Pod, Zeroable};
 use jolt_field::Prime128OffsetA7F7 as F;
-use jolt_metal::runtime::{Batch, Binding, DeviceBuffer, Grid};
+use jolt_metal::runtime::{Batch, Binding, DeviceBuffer, Grid, Pipeline};
 
 use crate::library::Instance;
 use crate::onehot::{to_u32, to_u64, DeviceK256Sources, Geometry, OneHotCommitShape};
@@ -18,10 +20,12 @@ const PARTS: usize = 16;
 const SHARED_BYTES: usize = 512 * 5 * size_of::<u32>();
 const COMMIT_D512: &str = "akita_k256_panel_radix26_fp128";
 const COMMIT_D128: &str = "akita_k256_panel_d128_radix26_fp128";
+const COMMIT_D256_32: &str = "akita_k256_panel_d256_radix26_32_fp128";
+const COMMIT_D256_16: &str = "akita_k256_panel_d256_radix26_16_fp128";
 const REDUCE: &str = "akita_k256_panel_reduce_fp128";
 
 pub(crate) fn instances() -> Vec<Instance> {
-    [
+    let mut instances = [
         ("akita_k256_panel_radix26", COMMIT_D512),
         ("akita_k256_panel_d128_radix26", COMMIT_D128),
         ("akita_k256_panel_reduce", REDUCE),
@@ -32,14 +36,24 @@ pub(crate) fn instances() -> Vec<Instance> {
         args: format!("{}u", F::C),
         host_name: host.into(),
     })
-    .collect()
+    .collect::<Vec<_>>();
+    instances.extend(
+        [(32, COMMIT_D256_32), (16, COMMIT_D256_16)].map(|(tasks, host)| Instance {
+            template: "akita_k256_panel_d256_radix26",
+            args: format!("{}u, {tasks}u", F::C),
+            host_name: host.into(),
+        }),
+    );
+    instances
 }
 
 /// Arithmetic admission only; runtime resource admission precedes allocation.
 pub fn supports_shape(ring_dimension: usize, shape: OneHotCommitShape) -> bool {
     Geometry::new(shape).is_ok_and(|geometry| {
-        matches!((ring_dimension, geometry.rows), (128, 4) | (512, 1))
-            && geometry.digits == 1
+        matches!(
+            (ring_dimension, geometry.rows),
+            (128, 4) | (256, 2) | (512, 1)
+        ) && geometry.digits == 1
             && geometry.positions >= 64
     })
 }
@@ -56,7 +70,7 @@ impl<'a> RawDeviceOneHotPanelKey<'a> {
         coefficients: &'a DeviceBuffer<F>,
         ring_dimension: usize,
     ) -> Result<Self, AkitaMetalError> {
-        if !matches!(ring_dimension, 128 | 512)
+        if !matches!(ring_dimension, 128 | 256 | 512)
             || coefficients.is_empty()
             || !coefficients.len().is_multiple_of(ring_dimension)
         {
@@ -90,6 +104,7 @@ pub struct OneHotPanelWorkspace<'a> {
     metal: &'a AkitaMetal,
     out: Option<DeviceBuffer<F>>,
     partials: Option<DeviceBuffer<F>>,
+    tasks_per_group: usize,
 }
 
 impl<'a> OneHotPanelWorkspace<'a> {
@@ -98,7 +113,14 @@ impl<'a> OneHotPanelWorkspace<'a> {
             metal,
             out: None,
             partials: None,
+            tasks_per_group: 0,
         }
+    }
+
+    /// Task count selected by the last successful commitment, or zero before one.
+    #[must_use]
+    pub const fn tasks_per_group(&self) -> usize {
+        self.tasks_per_group
     }
 
     /// Unsupported geometry/resources decline before allocation or dispatch.
@@ -114,11 +136,24 @@ impl<'a> OneHotPanelWorkspace<'a> {
         if !supports_shape(degree, shape) {
             return Ok(None);
         }
-        let (tasks_per_group, threads, bands, kernel) = if degree == 128 {
-            (32, 512, 1, COMMIT_D128)
-        } else {
-            (16, 512, 2, COMMIT_D512)
+        let (mut tasks_per_group, mut threads, bands, kernel) = match degree {
+            128 => (32, 512, 1, COMMIT_D128),
+            256 => (32, 1024, 1, COMMIT_D256_32),
+            _ => (16, 512, 2, COMMIT_D512),
         };
+        let supported = |pipeline: &Pipeline, threads| {
+            pipeline.max_total_threads_per_threadgroup() >= threads
+                && pipeline.thread_execution_width() == 32
+                && pipeline.static_threadgroup_memory_length() >= SHARED_BYTES
+                && pipeline.static_threadgroup_memory_length()
+                    <= self.metal.device().limits().max_threadgroup_memory_length
+        };
+        let mut commit = self.metal.pipeline(kernel)?;
+        if degree == 256 && !supported(commit, threads) {
+            commit = self.metal.pipeline(COMMIT_D256_16)?;
+            tasks_per_group = 16;
+            threads = 512;
+        }
         let rows_per_block = checked::product([geometry.positions, degree])
             .and_then(|fields| checked::exact_div(fields, 256))
             .ok_or_else(|| {
@@ -161,15 +196,8 @@ impl<'a> OneHotPanelWorkspace<'a> {
             output_coefficients: to_u32(len)?,
             rank: to_u32(geometry.rows)?,
         };
-        let commit = self.metal.pipeline(kernel)?;
         let reduce = self.metal.pipeline(REDUCE)?;
-        if commit.max_total_threads_per_threadgroup() < threads
-            || commit.thread_execution_width() != 32
-            || commit.static_threadgroup_memory_length() < SHARED_BYTES
-            || commit.static_threadgroup_memory_length()
-                > self.metal.device().limits().max_threadgroup_memory_length
-            || reduce.max_total_threads_per_threadgroup() < 256
-        {
+        if !supported(commit, threads) || reduce.max_total_threads_per_threadgroup() < 256 {
             return Ok(None);
         }
         let device = self.metal.device();
@@ -188,6 +216,7 @@ impl<'a> OneHotPanelWorkspace<'a> {
             .as_mut()
             .ok_or_else(|| AkitaMetalError::Shape("panel output unavailable".into()))?;
         if tasks == 0 {
+            self.tasks_per_group = tasks_per_group;
             return Ok(Some((out, Duration::ZERO)));
         }
         let partials = self
@@ -222,6 +251,7 @@ impl<'a> OneHotPanelWorkspace<'a> {
             )?;
         }
         let time = batch.commit_and_wait()?;
+        self.tasks_per_group = tasks_per_group;
         Ok(Some((out, time)))
     }
 }

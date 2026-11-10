@@ -1,4 +1,4 @@
-//! Base-field coefficient packing over retained K16/D512 and K256/D128/D512 trace selectors.
+//! Base-field coefficient packing over retained K16/D512 and K256/D128/D256/D512 trace selectors.
 
 use std::time::Duration;
 
@@ -64,7 +64,7 @@ impl OneHotPackingShape {
             .and_then(|fields| checked::exact_div(fields, self.one_hot_k));
         matches!(
             (self.one_hot_k, self.ring_dimension),
-            (16, 512) | (256, 128 | 512)
+            (16, 512) | (256, 128 | 256 | 512)
         ) && self.num_positions.is_power_of_two()
             && u32::try_from(self.num_positions).is_ok()
             && self.blocks_per_column > 0
