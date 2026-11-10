@@ -11,7 +11,8 @@ use crate::library::Instance;
 use crate::onehot::{to_u32, DeviceK16Sources, OneHotCommitShape};
 use crate::{AkitaMetal, AkitaMetalError};
 use akita_error::checked;
-use jolt_metal::runtime::{Batch, Binding, DeviceBuffer, Grid};
+use jolt_metal::runtime::{Batch, BatchTimings, Binding, DeviceBuffer, Grid, TimestampSampling};
+use jolt_metal::MetalError;
 
 const SOURCE: &str = "akita_onehot_shared_source_fp128";
 const DOT: &str = "akita_onehot_shared_dot_fp128";
@@ -79,6 +80,9 @@ impl<'a> SharedKeyNttWorkspace<'a> {
     /// Returns `None` before GPU execution when valid geometry, reflected
     /// pipeline limits, or the bounded workspace do not support this path.
     /// Invalid inputs and allocation or execution errors remain errors.
+    /// Explicit sampling changes encoder structure only for the requested mode.
+    /// Unsupported sampling is an error before execution, not a silent downgrade.
+    /// Raw intervals are diagnostic and may overlap; ordinary callers pass `None`.
     #[expect(
         clippy::arithmetic_side_effects,
         reason = "checked geometry and allocation extents bound dispatch products and batch differences"
@@ -88,7 +92,8 @@ impl<'a> SharedKeyNttWorkspace<'a> {
         matrix: &DeviceOneHotNttKey,
         sources: &DeviceK16Sources,
         shape: OneHotCommitShape,
-    ) -> Result<Option<(&mut DeviceBuffer<F>, Duration)>, AkitaMetalError> {
+        sampling: Option<TimestampSampling>,
+    ) -> Result<Option<(&mut DeviceBuffer<F>, BatchTimings)>, AkitaMetalError> {
         let layout = CommitLayout::new(matrix, sources, shape)?;
         if layout.geometry.rows != 1 || layout.geometry.digits != 1 {
             return Ok(None);
@@ -220,11 +225,28 @@ impl<'a> SharedKeyNttWorkspace<'a> {
             .as_mut()
             .ok_or_else(|| AkitaMetalError::Shape("shared-key workspace unavailable".into()))?;
         if layout.rings == 0 {
-            return Ok(Some((&mut buffers.out, Duration::ZERO)));
+            return Ok(Some((
+                &mut buffers.out,
+                BatchTimings {
+                    gpu_time: Duration::ZERO,
+                    dispatch_timestamps: None,
+                },
+            )));
         }
         let layouts = DeviceBuffer::from_slice(device, &layout.layouts)?;
         let source_map = DeviceBuffer::from_slice(device, &layout.source_map)?;
-        let mut batch = Batch::new(device)?;
+        let mut batch = if let Some(mode) = sampling {
+            let dispatches = windows.len().checked_mul(4).ok_or_else(|| {
+                AkitaMetalError::Shape("timestamp dispatch count overflows".into())
+            })?;
+            Batch::with_timestamps(device, dispatches, mode)?.ok_or_else(|| {
+                MetalError::Unavailable {
+                    reason: format!("requested K16 timestamp sampling {mode:?} is unsupported"),
+                }
+            })?
+        } else {
+            Batch::new(device)?
+        };
         for params in &windows {
             let active = params.parts as usize;
             // SAFETY: all source/key extents are validated by CommitLayout.
@@ -283,7 +305,7 @@ impl<'a> SharedKeyNttWorkspace<'a> {
                 )?;
             }
         }
-        let elapsed = batch.commit_and_wait()?;
+        let elapsed = batch.commit_and_wait_profiled()?;
         Ok(Some((&mut buffers.out, elapsed)))
     }
 }

@@ -7,7 +7,7 @@ use akita_metal::onehot_ntt::{DeviceOneHotNttKey, OneHotNttWorkspace, SharedKeyN
 use akita_metal::onehot_panel::{OneHotPanelWorkspace, RawDeviceOneHotPanelKey};
 use akita_metal::{AkitaMetal, AkitaMetalError};
 use jolt_field::{Prime128OffsetA7F7 as F, Ring, Zero};
-use jolt_metal::runtime::DeviceBuffer;
+use jolt_metal::runtime::{Batch, DeviceBuffer, TimestampSampling};
 
 const COLUMNS: usize = 9;
 
@@ -199,12 +199,30 @@ fn check_shapes<const D: usize>(metal: &AkitaMetal, cases: &[(usize, usize, usiz
                 .commit(&device_key, &source, shape)
                 .expect("commit");
             assert_eq!(out.read().expect("read output"), expected.as_slice());
+            let sampling = if direct
+                && rank == 1
+                && digits == 1
+                && Batch::with_timestamps(metal.device(), 4, TimestampSampling::EncoderBoundary)
+                    .expect("timestamp capability")
+                    .is_some()
+            {
+                Some(TimestampSampling::EncoderBoundary)
+            } else {
+                None
+            };
             let shared_result = shared
-                .try_commit(&device_key, &source, shape)
+                .try_commit(&device_key, &source, shape, sampling)
                 .expect("shared-key admission and execution");
             if rank == 1 && digits == 1 {
-                let (out, _) = shared_result.expect("supported shared-key commit");
+                let (out, timings) = shared_result.expect("supported shared-key commit");
                 assert_eq!(out.read().expect("shared-key output"), expected.as_slice());
+                assert_eq!(timings.dispatch_timestamps.is_some(), sampling.is_some());
+                if let Some(samples) = timings.dispatch_timestamps {
+                    assert!(!samples.is_empty() && samples.len().is_multiple_of(4));
+                    for sample in samples {
+                        assert!(sample.start <= sample.end && sample.end != u64::MAX);
+                    }
+                }
             } else {
                 assert!(
                     shared_result.is_none(),
@@ -220,7 +238,7 @@ fn check_shapes<const D: usize>(metal: &AkitaMetal, cases: &[(usize, usize, usiz
         assert!(out.read().expect("zero output").iter().all(Zero::is_zero));
         if rank == 1 && digits == 1 {
             let (out, _) = shared
-                .try_commit(&device_key, &empty, shape)
+                .try_commit(&device_key, &empty, shape, None)
                 .expect("shared-key empty reuse")
                 .expect("supported shared-key empty reuse");
             assert!(out
