@@ -1,0 +1,11 @@
+{
+  "status": "Isolated production candidate. Source review pending; no compilation, GPU or performance result for this change.",
+  "base": "109b6726e86c7e86a5e1e24458a46cc6ca85c2e6",
+  "change": "In the shared-source mixed-ring branch, each lane loads its own row selector once. The existing uniform row<present loop broadcasts that lane\u2019s uint selector before the unchanged root gather and bin update. Ordinary constructors, APIs and timestamp support remain unchanged.",
+  "correctness": "One source task owns a full SIMD group of 32 lanes. Its position, kind and present bound are uniform, and the existing rounded-task return removes whole SIMD groups. Only lane<present reads memory; all other lanes hold 255. Every requested broadcast lane is live, all 32 lanes participate, and digit 0 remains distinct from absence 255. Row order and the number of prefix iterations are unchanged. Uniform/absent branches and all spectrum writes are untouched.",
+  "resources": "No shared-memory, buffer, launch or barrier changes. One uint local selector remains live during the gather loop. Actual register allocation and memory transaction counts require measurement.",
+  "work": "A fully present mixed ring changes 32 uniform SIMD hot-load expressions into one strided gather and 32 broadcasts. Lane-load evaluations fall from 1024 to 32, while unique selector bytes, root loads and arithmetic are unchanged. Existing cache broadcasts may already make the original loads cheap; no timing improvement is assumed.",
+  "scope": "The parent already includes the separately checked lazy NTT16 helper. That helper, dot, inverse, combine, source encoding and retained opening ownership are byte-identical here. No permanent variant or paired execution API is added.",
+  "coverage": "Reuse row_major_commitments_preserve_zeros_prefixes_and_reconstruction_boundaries, including its admitted shared P512 case, seven-row final prefix, absent columns, selected zero, reconstruction boundary, second output tile and empty-source reuse. No fixture change.",
+  "validation": "Root runs the existing oracle normally and with Metal validation plus focused companion/composed checks. Any timing comparison must use identical inputs and include complete commitment costs; sampled stage shares alone do not establish throughput."
+}

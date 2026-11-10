@@ -37,8 +37,13 @@ kernel void akita_onehot_shared_source(
                 a[v] = tables[17936 + kind * 512 + v * 32 + lane];
         } else if (kind != 255) {
             for (uint v = 0; v < 16; v++) bins[bin_base + v * 32] = 0;
+            // All lanes reach every broadcast. Only live input lanes load a
+            // selector; the uniform loop requests exactly those lanes.
+            uint local_digit = 255;
+            if (lane < present)
+                local_digit = hot[source.hot_offset + (first + lane) * source.hot_stride];
             for (uint row = 0; row < present; row++) {
-                uint digit = hot[source.hot_offset + (first + row) * source.hot_stride];
+                uint digit = metal::simd_broadcast(local_digit, row);
                 if (digit != 255) {
                     uint root = tables[(digit * 32 + row) * 32 + lane];
                     uint offset = bin_base + digit * 32;
