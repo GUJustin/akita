@@ -2,20 +2,68 @@
 #![cfg(target_os = "macos")]
 
 use akita_algebra::CyclotomicRing;
-use akita_metal::onehot::{DeviceK16Sources, OneHotCommitShape};
+use akita_metal::onehot::{DeviceK16Sources, DeviceK256Sources, OneHotCommitShape};
 use akita_metal::onehot_ntt::{DeviceOneHotNttKey, OneHotNttWorkspace, SharedKeyNttWorkspace};
+use akita_metal::onehot_panel::{OneHotPanelWorkspace, RawDeviceOneHotPanelKey};
 use akita_metal::{AkitaMetal, AkitaMetalError};
 use jolt_field::{Prime128OffsetA7F7 as F, Ring, Zero};
+use jolt_metal::runtime::DeviceBuffer;
 
-const D: usize = 512;
 const COLUMNS: usize = 9;
 
 #[test]
 fn row_major_commitments_preserve_zeros_prefixes_and_reconstruction_boundaries() {
     let metal = AkitaMetal::new().expect("Metal device and shaders");
-    let mut workspace = OneHotNttWorkspace::new(&metal);
-    let mut shared = SharedKeyNttWorkspace::new(&metal);
-    for (positions, rank, digits) in [(4usize, 2, 3), (512, 1, 1)] {
+    check_shapes::<512>(
+        &metal,
+        &[
+            (4, 2, 3, 16, 2),
+            (512, 1, 1, 16, 2),
+            (64, 1, 1, 256, 2),
+            (512, 1, 1, 256, 12),
+        ],
+    );
+    check_shapes::<128>(&metal, &[(64, 4, 1, 256, 2), (1024, 4, 1, 256, 19)]);
+    // Failure after an earlier chunk may have completed must not publish a
+    // partially initialized source. This adds no new proof fixture.
+    let failed = DeviceK16Sources::from_row_major_producer(
+        &metal,
+        COLUMNS,
+        8193,
+        8224,
+        |first, selected, masks| {
+            if first != 0 {
+                return Err(AkitaMetalError::Shape("injected producer failure".into()));
+            }
+            selected.fill(0);
+            masks.fill(1);
+            Ok(())
+        },
+    );
+    assert!(failed.is_err());
+    let failed = DeviceK256Sources::from_row_major_producer(
+        &metal,
+        COLUMNS,
+        8193,
+        8194,
+        |first, selected, masks| {
+            if first != 0 {
+                return Err(AkitaMetalError::Shape(
+                    "injected K256 producer failure".into(),
+                ));
+            }
+            selected.fill(255);
+            masks.fill(0);
+            Ok(())
+        },
+    );
+    assert!(failed.is_err());
+}
+
+fn check_shapes<const D: usize>(metal: &AkitaMetal, cases: &[(usize, usize, usize, usize, usize)]) {
+    let mut workspace = OneHotNttWorkspace::new(metal);
+    let mut shared = SharedKeyNttWorkspace::new(metal);
+    for &(positions, rank, digits, k, blocks) in cases {
         let shape = OneHotCommitShape {
             n_a: rank,
             active_a_cols: positions * digits,
@@ -32,18 +80,30 @@ fn row_major_commitments_preserve_zeros_prefixes_and_reconstruction_boundaries()
                 }
             })
             .collect();
-        let device_key = DeviceOneHotNttKey::new(&metal, &key).expect("key");
-        let logical_rows = positions * 32 * 2;
-        let prefix = positions * 32 + 7;
+        let rows_per_block = positions * D / k;
+        let logical_rows = rows_per_block * blocks;
+        let prefix = rows_per_block * (blocks - 1) + if k == 256 { 1 } else { 7 };
         let mut selectors = vec![0; prefix * COLUMNS];
         let mut masks = vec![0; prefix];
         for row in 0..prefix {
             // The larger case is sparse so the independent ring oracle stays
             // cheap while crossing both 252-position and block boundaries.
-            if positions == 4 || [0, 1, 251 * 32, 252 * 32, 511 * 32, prefix - 1].contains(&row) {
-                selectors[row * COLUMNS] = if row < 32 { 0 } else { (row % 16) as u8 };
+            if positions == 4
+                || (k == 256 && row < 64)
+                || [
+                    0,
+                    1,
+                    251 * D / k,
+                    252 * D / k,
+                    511 * D / k,
+                    8192,
+                    prefix - 1,
+                ]
+                .contains(&row)
+            {
+                selectors[row * COLUMNS] = if row < 32 { 0 } else { (row % k) as u8 };
                 masks[row] = 1; // column zero commits digit zero too
-                selectors[row * COLUMNS + 1] = 15;
+                selectors[row * COLUMNS + 1] = (k - 1) as u8;
                 // The last column reaches the second sixteen-output tile.
                 selectors[row * COLUMNS + COLUMNS - 1] = 7;
                 // Columns two through seven remain absent despite zero selectors.
@@ -51,13 +111,13 @@ fn row_major_commitments_preserve_zeros_prefixes_and_reconstruction_boundaries()
         }
         let mut expected = Vec::new();
         for column in 0..COLUMNS {
-            let mut rings = vec![CyclotomicRing::<F, D>::zero(); 2 * rank];
+            let mut rings = vec![CyclotomicRing::<F, D>::zero(); blocks * rank];
             for row in 0..prefix {
                 let hot = selectors[row * COLUMNS + column];
                 if hot == 0 && masks[row] & (1 << column) == 0 {
                     continue;
                 }
-                let exponent = row * 16 + usize::from(hot);
+                let exponent = row * k + usize::from(hot);
                 let ring = exponent / D;
                 for a_row in 0..rank {
                     let offset = (a_row * shape.active_a_cols + (ring % positions) * digits) * D;
@@ -68,10 +128,52 @@ fn row_major_commitments_preserve_zeros_prefixes_and_reconstruction_boundaries()
             }
             expected.extend(rings.iter().flat_map(|ring| *ring.coefficients()));
         }
+        if k == 256 {
+            let raw = DeviceBuffer::from_slice(metal.device(), &key).expect("raw key");
+            let key = RawDeviceOneHotPanelKey::new(&raw, D).expect("panel key view");
+            let mut panel = OneHotPanelWorkspace::new(metal);
+            let source = DeviceK256Sources::from_row_major_producer(
+                metal,
+                COLUMNS,
+                prefix,
+                logical_rows,
+                |first, output, output_masks| {
+                    let start = first * COLUMNS;
+                    output.copy_from_slice(&selectors[start..start + output.len()]);
+                    output_masks.copy_from_slice(&masks[first..first + output_masks.len()]);
+                    Ok(())
+                },
+            )
+            .expect("K256 source");
+            let (out, _) = panel
+                .try_commit(&key, &source, shape)
+                .expect("K256 commitment")
+                .expect("supported panel geometry/resources");
+            assert_eq!(out.read().expect("panel output"), expected.as_slice());
+            let empty = DeviceK256Sources::from_row_major_producer(
+                metal,
+                COLUMNS,
+                0,
+                logical_rows,
+                |_, _, _| Ok(()),
+            )
+            .expect("empty K256 source");
+            let (out, _) = panel
+                .try_commit(&key, &empty, shape)
+                .expect("empty panel commitment")
+                .expect("supported empty panel");
+            assert!(out
+                .read()
+                .expect("empty panel output")
+                .iter()
+                .all(Zero::is_zero));
+            continue;
+        }
+        let device_key = DeviceOneHotNttKey::new(metal, &key).expect("key");
         for direct in [false, true] {
             let source = if direct {
                 DeviceK16Sources::from_row_major_producer(
-                    &metal,
+                    metal,
                     COLUMNS,
                     prefix,
                     logical_rows,
@@ -84,7 +186,7 @@ fn row_major_commitments_preserve_zeros_prefixes_and_reconstruction_boundaries()
                 )
             } else {
                 DeviceK16Sources::from_row_major(
-                    &metal,
+                    metal,
                     selectors.clone(),
                     &masks,
                     COLUMNS,
@@ -109,9 +211,8 @@ fn row_major_commitments_preserve_zeros_prefixes_and_reconstruction_boundaries()
                 );
             }
         }
-        let empty =
-            DeviceK16Sources::from_row_major(&metal, Vec::new(), &[], COLUMNS, logical_rows)
-                .expect("implicit zero suffix");
+        let empty = DeviceK16Sources::from_row_major(metal, Vec::new(), &[], COLUMNS, logical_rows)
+            .expect("implicit zero suffix");
         let (out, _) = workspace
             .commit(&device_key, &empty, shape)
             .expect("zero commit");
@@ -128,21 +229,4 @@ fn row_major_commitments_preserve_zeros_prefixes_and_reconstruction_boundaries()
                 .all(Zero::is_zero));
         }
     }
-    // Failure after an earlier chunk may have completed must not publish a
-    // partially initialized source. This adds no new proof fixture.
-    let failed = DeviceK16Sources::from_row_major_producer(
-        &metal,
-        COLUMNS,
-        8193,
-        8224,
-        |first, selected, masks| {
-            if first != 0 {
-                return Err(AkitaMetalError::Shape("injected producer failure".into()));
-            }
-            selected.fill(0);
-            masks.fill(1);
-            Ok(())
-        },
-    );
-    assert!(failed.is_err());
 }

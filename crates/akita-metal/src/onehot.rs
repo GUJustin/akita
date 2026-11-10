@@ -2,6 +2,8 @@
 
 use std::mem::MaybeUninit;
 
+pub use crate::onehot_k256::DeviceK256Sources;
+
 use akita_error::checked;
 use jolt_metal::runtime::DeviceBuffer;
 #[cfg(feature = "parallel")]

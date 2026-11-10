@@ -1,4 +1,4 @@
-//! Prover-only K16/D512 trace kernels, using the shared `jolt-metal`
+//! Prover-only compact one-hot trace kernels, using the shared `jolt-metal`
 //! runtime and field arithmetic. Unsupported shapes fail before dispatch.
 
 #![deny(
@@ -12,8 +12,10 @@ mod error;
 mod library;
 pub mod onehot;
 pub mod onehot_fold;
+mod onehot_k256;
 pub mod onehot_ntt;
 pub mod onehot_packing;
+pub mod onehot_panel;
 
 pub use error::AkitaMetalError;
 pub use jolt_metal::{ErrorClass, MetalError};

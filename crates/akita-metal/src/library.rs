@@ -28,6 +28,10 @@ impl AkitaMetal {
                 spec.source(name, text)
             });
         for (name, source) in [
+            (
+                "akita/onehot_panel_radix26.metal",
+                include_str!("../shaders/akita/onehot_panel_radix26.metal"),
+            ),
             ("akita/mont.h", include_str!("../shaders/akita/mont.h")),
             ("akita/ntt.h", include_str!("../shaders/akita/ntt.h")),
             (
@@ -54,6 +58,7 @@ impl AkitaMetal {
         for instance in crate::onehot_ntt::instances()
             .into_iter()
             .chain(crate::onehot_packing::instances())
+            .chain(crate::onehot_panel::instances())
         {
             let _ = writeln!(instantiations,
                 "template [[host_name(\"{host}\")]] [[kernel]] decltype(akita::{template}<{args}>) akita::{template}<{args}>;",
