@@ -236,7 +236,7 @@ impl<'a> SharedKeyNttWorkspace<'a> {
         let layouts = DeviceBuffer::from_slice(device, &layout.layouts)?;
         let source_map = DeviceBuffer::from_slice(device, &layout.source_map)?;
         let mut batch = if let Some(mode) = sampling {
-            let dispatches = windows.len().checked_mul(4).ok_or_else(|| {
+            let dispatches = checked::product([windows.len(), 4]).ok_or_else(|| {
                 AkitaMetalError::Shape("timestamp dispatch count overflows".into())
             })?;
             Batch::with_timestamps(device, dispatches, mode)?.ok_or_else(|| {
