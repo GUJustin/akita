@@ -14,15 +14,32 @@ struct OneHotLimbParams {
 
 inline void onehot_ntt16(thread uint* a, NttPrime prime,
     device const uint* tw, device const uint* twq, uint modulus) {
-    for (uint half_len = 8; half_len >= 1; half_len /= 2)
+    // Canonical inputs make the first sum and difference fit [0, 2p).
+    // Later stages stay in that lazy range; 4p < 2^32 keeps every
+    // intermediate unsigned expression in range.
+    uint two_p = 2 * modulus;
+    for (uint j = 0; j < 8; j++) {
+        uint x = a[j], y = a[j + 8];
+        a[j] = x + y;
+        uint diff = x + modulus - y;
+        a[j + 8] = j == 0 ? diff : shoup_mul(diff, tw[j], twq[j], modulus);
+    }
+    for (uint half_len = 4; half_len >= 1; half_len /= 2)
         for (uint start = 0; start < 16; start += 2 * half_len)
             for (uint j = 0; j < half_len; j++) {
                 uint x = a[start + j], y = a[start + j + half_len];
-                a[start + j] = uint(csubp(prime, int(x + y)));
-                uint diff = uint(caddp(prime, int(x) - int(y)));
-                a[start + j + half_len] = j == 0 ? diff :
-                    shoup_mul_canonical(diff, tw[j * (8 / half_len)], twq[j * (8 / half_len)], modulus);
+                a[start + j] = lazy_add(x, y, two_p);
+                if (j == 0) {
+                    uint diff = x + (two_p - y);
+                    a[start + j + half_len] = metal::select(diff, diff - two_p, diff >= two_p);
+                } else {
+                    a[start + j + half_len] = lazy_sub_mul(
+                        x, y, tw[j * (8 / half_len)], twq[j * (8 / half_len)], modulus, two_p);
+                }
             }
+    // 2p < 2^31 makes this signed conversion safe. Both callers require
+    // canonical spectra for their unchanged dot-product bounds.
+    for (uint i = 0; i < 16; i++) a[i] = uint(csubp(prime, int(a[i])));
 }
 
 // At most eight canonical products with p < 2^30. The sum plus its

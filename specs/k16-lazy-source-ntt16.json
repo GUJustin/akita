@@ -1,0 +1,18 @@
+{
+  "status": "Isolated production candidate. Source review only; compilation and GPU checks remain pending.",
+  "base": "21240da4afbfc5e44b2d1388664369d5f156f11a",
+  "change": "The existing onehot_ntt16 helper keeps intermediate values in [0,2p) and canonicalizes once at the end. Both shared-source and fused-fallback callers retain identical canonical spectra. No selector, public API, dispatch, allocation or protocol change.",
+  "owners": "Reuse lazy_add and lazy_sub_mul from ntt.h, shoup_mul from mont.h, and final csubp. Twiddle tables and their Shoup quotients are unchanged.",
+  "bounds": {
+    "p": 1073707009,
+    "two_p": 2147414018,
+    "four_p": 4294828036,
+    "first_stage": "Inputs x,y are canonical. x+y is in [0,2p-2], and x+p-y is in [1,2p-1]. The untwiddled difference needs no correction; Shoup products return [0,2p).",
+    "later_stages": "For x,y in [0,2p), lazy_add reduces x+y modulo 2p. The difference x+2p-y lies in [1,4p-1], below 2^32. For j=0, one conditional subtraction of 2p restores [0,2p); other differences use the existing lazy_sub_mul.",
+    "shoup": "For d<2^32, w<p and w_shoup=floor(w*2^32/p), the existing helper returns the exact residual d*w-floor(d*w_shoup/2^32)*p in [0,2p). Its wrapping uint products are valid because the residual is below 2^32.",
+    "final": "Every value is below2p<2^31, so int conversion followed by csubp gives the canonical residue. Earlier expressions remain unsigned. Natural-frequency permutation, six-product Montgomery dots, inverse reconstruction and signed field carries are unchanged."
+  },
+  "work": "Per lane, conditional corrections fall from 81 (32 sums, 32 differences, 17 product normalizations) to 54 (24 sums, 14 untwiddled differences, 16 final normalizations). The 17 nontrivial products, all source/key traffic, resource sizes and launches are unchanged. This is an operation count, not a timing prediction.",
+  "coverage": "Reuse row_major_commitments_preserve_zeros_prefixes_and_reconstruction_boundaries. Its existing dense P4 fused case exercises mixed digits across the alphabet; the P512 shared case covers reconstruction boundaries, partial prefixes, absent columns, selected zero and a second output tile. Both callers use this same helper. Maximum canonical key values and empty workspace reuse remain covered. No fixture or test change.",
+  "validation": "Root runs the existing oracle normally and with Metal validation, companion parallel/serial Clippy and composed prover checks. Performance requires a frozen-input comparison; no improvement has been measured."
+}
