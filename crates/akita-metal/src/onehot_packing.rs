@@ -224,7 +224,7 @@ impl<'a> OneHotPackingWorkspace<'a> {
         // private buffers. Unsupported tables/resources retain ordinary packing;
         // pipeline lookup and allocation failures remain real errors.
         let k256 = shape.one_hot_k == 256;
-        let stride = shape.ring_dimension / shape.subring_dimension;
+        let stride = packing_weights.len();
         let combined_len = checked::product([shape.num_positions, stride]);
         let mut bins = !k256
             && shape.subring_dimension == BIN_SUBRING
@@ -340,7 +340,7 @@ impl<'a> OneHotPackingWorkspace<'a> {
         .entered();
         let weight_shape = [
             to_u32(self.shape.num_positions)?,
-            to_u32(self.shape.ring_dimension / self.shape.subring_dimension)?,
+            to_u32(self.packing.len())?,
         ];
         let mut batch = Batch::new(self.metal.device())?;
         if let Some(combined) = &self.combined {
