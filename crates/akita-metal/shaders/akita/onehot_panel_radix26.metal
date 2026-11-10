@@ -1,5 +1,6 @@
 // Donor radix26 panels over typed K256 sources and the current raw key.
-// Both schedules use10KiB tiles and normalize after at most16 signed inputs.
+// All schedules use 10 KiB tiles. D256 allows thirty signed inputs between
+// normalizations; D128/D512 retain their sixteen-input interval.
 namespace akita {
 struct OneHotPanelParams {
     ulong prefix_rows;
@@ -13,15 +14,21 @@ inline K256Radix26Accumulator k256_radix26_zero() {
     return a;
 }
 
-template <uint C>
+template <uint C, uint MAX_INPUTS = 16>
 inline void k256_radix26_normalize(thread K256Radix26Accumulator& a) {
     constexpr int mask = (1 << 26) - 1;
     constexpr int correction = int((1ul << 32u) - ulong(C));
-    static_assert(17ul * ((1ul << 32u) - ulong(C)) < (1ul << 26u), "bounded low-digit correction");
-    static_assert(17ul * ((1ul << 26u) + (1ul << 32u) - ulong(C)) < (1ul << 31u), "radix26 intermediates fit i32");
-    // Carries stay in[-17,17]. This restores d0 to[-17*c,2^26-1+17*c],
-    // d1 to[-17*64,2^26-1+17*64], d2/d3 to[0,2^26), d4 to[0,2^24).
-    // The next16 signed inputs therefore fit i32.2^128=C=64*2^26-c.
+    constexpr ulong carry_bound = ulong(MAX_INPUTS) + 1ul;
+    static_assert(MAX_INPUTS > 0u && MAX_INPUTS <= 30u, "at most thirty signed inputs");
+    static_assert(carry_bound * ((1ul << 32u) - ulong(C)) < (1ul << 26u),
+        "bounded low-digit correction");
+    static_assert(carry_bound * ((1ul << 26u) + (1ul << 32u) - ulong(C)) < (1ul << 31u),
+        "radix26 intermediates fit i32");
+    // Write H=MAX_INPUTS+1, B=2^26 and c=2^32-C. Carries stay in [-H,H].
+    // This restores d0 to [-H*c,B-1+H*c], d1 to [-64H,B-1+64H],
+    // d2/d3 to [0,B), and d4 to [0,2^24). The next MAX_INPUTS signed
+    // inputs and their carry chain fit i32 by the bounds above.
+    // The correction uses 2^128 = C = 64*B-c modulo the field prime.
     int4 carry = a.d0 >> 26;
     a.d0 &= int4(mask); a.d1 += carry;
     carry = a.d1 >> 26;
@@ -237,7 +244,7 @@ kernel void akita_k256_panel_d128_radix26(
 
 // One D256 task per SIMD, with two four-coefficient accumulators per lane.
 // TASKS=32 uses 1024 threads; the capability fallback uses 16 tasks/512 threads.
-// Both load the same two-position 10 KiB tile and normalize <=16 monomials.
+// Both load the same two-position 10 KiB tile and normalize <=30 monomials.
 template <uint C, uint TASKS>
 kernel void akita_k256_panel_d256_radix26(
     device const jolt::Fp128<C>* matrix [[buffer(0)]],
@@ -259,6 +266,9 @@ kernel void akita_k256_panel_d256_radix26(
     uint4 lower(lane, lane + 32u, lane + 64u, lane + 96u);
     uint4 upper = lower + uint4(128u);
     K256Radix26Accumulator a = k256_radix26_zero(), b = k256_radix26_zero();
+    // Each tile adds at most two monomials to either accumulator. Fifteen
+    // tiles stay within the thirty-input proof; sixteen tiles would not.
+    uint until_normalize = 15u;
     for (uint tile = 0u; tile < per_part / 2u; tile++) {
         // All 512 words are written once, including when the group has 1024 lanes.
         if (tid < 512u) k256_radix26_load(digits, tid, matrix[matrix_cursor + tid].limb);
@@ -282,9 +292,11 @@ kernel void akita_k256_panel_d256_radix26(
                 offset + ((upper - shift) & uint4(255u)), upper >= shift);
             selected_mask &= selected_mask - 1u;
         }
-        if ((tile & 7u) == 7u) {
-            k256_radix26_normalize<C>(a);
-            k256_radix26_normalize<C>(b);
+        until_normalize -= 1u;
+        if (until_normalize == 0u) {
+            k256_radix26_normalize<C, 30u>(a);
+            k256_radix26_normalize<C, 30u>(b);
+            until_normalize = 15u;
         }
         metal::threadgroup_barrier(metal::mem_flags::mem_threadgroup);
         matrix_cursor += 512ul;

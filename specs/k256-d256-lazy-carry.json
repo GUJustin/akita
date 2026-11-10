@@ -1,0 +1,41 @@
+{
+  "status": "Isolated production candidate; no Cargo, shader compilation or GPU execution by the source author.",
+  "base": "dd5ba3ba8488d307fdbc9824e7b0b3f980d6eb28",
+  "change": "D256 panels normalize every fifteen tiles instead of eight. Each tile contributes at most two signed monomials to each independent accumulator. D128 and D512 retain eight tiles and the default sixteen-input proof.",
+  "owner": "The existing k256_radix26_normalize is parameterized by MAX_INPUTS, default16. Its carry formula is unchanged. D256 calls it with30; canonical final reconstruction remains k256_radix26_reduce and the current Fp128 helpers.",
+  "bounds": {
+    "B": 67108864,
+    "A": 16777216,
+    "c": 22537,
+    "C": 4294944759,
+    "max_inputs": 30,
+    "carry_bound": 31,
+    "after_normalize": "d0 in [-31*c,B-1+31*c], d1 in [-31*64,B-1+31*64], d2/d3 in [0,B-1], d4 in [0,A-1].",
+    "d0_before_carry": [
+      -2013964537,
+      2081073400
+    ],
+    "d1_with_incoming_carry": [
+      -2013267905,
+      2080376768
+    ],
+    "d2_d3_with_incoming_carry": [
+      -2013265921,
+      2080374784
+    ],
+    "d4_with_incoming_carry": [
+      -503316481,
+      520093696
+    ],
+    "proof": "Each carry and final high quotient lies in [-31,31]. Masking and d0-=high*c, d1+=high*64 restore the invariant because 2^128=C=64*B-c modulo p. The sufficient static bound31*(B+c)=2081073431 is below2^31. Thirty-two inputs are not admitted.",
+    "tail": "Residual tiles add fewer than thirty inputs. Final signed high*C has magnitude at most133143287529, safely within signed64; finalization needs no extra normalization at loop end."
+  },
+  "preserved": [
+    "Five-digit representation, raw key and selected-zero source encoding.",
+    "Task/reflected resource selection, ten-KiB tile, all barriers and full output writes.",
+    "Field arithmetic, allocations, one batch/wait, readback and public API.",
+    "Independent CPU ring oracle; no new fixtures or benchmark kernel variants."
+  ],
+  "check": "Reuse row_major_commitments_preserve_zeros_prefixes_and_reconstruction_boundaries normal and Metal validation. Existing D256 P1024 has32 tiles per part and64 selected rows, exercising two complete fifteen-tile intervals and a two-tile remainder; P64 ends before normalization. The same oracle covers signs, maximal canonical keys, selected0/255, absence, odd prefix and empty reuse.",
+  "measurement": "Compare ordinary full proofs against the preserved eight-tile parent binary/source, keeping inputs, catalog and other source changes fixed. Inspect complete stage0 including preparation and readback plus whole proof/memory. No claim that normalization dominates or that46.7% fewer periodic calls implies that much kernel improvement."
+}
