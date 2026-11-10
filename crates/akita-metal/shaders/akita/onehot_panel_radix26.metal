@@ -191,7 +191,7 @@ inline void k256_d128_store(
 }
 
 // Four-position donor tile and two tasks per SIMD; the rank is a grid axis,
-// not the donor's historical rank3 assumption. All1024 lanes reach barriers.
+// not the donor's historical rank3 assumption. All 512 lanes reach barriers.
 template <uint C>
 kernel void akita_k256_panel_d128_radix26(
     device const jolt::Fp128<C>* matrix [[buffer(0)]],
@@ -205,7 +205,7 @@ kernel void akita_k256_panel_d128_radix26(
     uint part = (group / p.streams) % 16u;
     uint rank_row = group / (p.streams * 16u);
     uint lane = tid & 31u;
-    uint task0 = stream * 64u + (tid >> 5u) * 2u;
+    uint task0 = stream * 32u + (tid >> 5u) * 2u;
     uint task1 = task0 + 1u;
     uint tasks = p.columns * p.blocks;
     bool active0 = task0 < tasks, active1 = task1 < tasks;

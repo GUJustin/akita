@@ -53,7 +53,9 @@ impl AkitaMetal {
         ] {
             spec = spec.source(name, source);
         }
-        spec = spec.kernel(crate::onehot_fold::FOLD);
+        spec = spec
+            .kernel(crate::onehot_fold::FOLD)
+            .kernel(crate::onehot_fold::FOLD_K256);
         let mut instantiations = String::new();
         for instance in crate::onehot_ntt::instances()
             .into_iter()

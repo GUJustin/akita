@@ -342,3 +342,60 @@ pub(crate) fn to_u32(value: usize) -> Result<u32, AkitaMetalError> {
 pub(crate) fn to_u64(value: usize) -> Result<u64, AkitaMetalError> {
     u64::try_from(value).map_err(|_| shape_error(format!("{value} exceeds 64-bit indexing")))
 }
+
+/// Borrowed source encoding shared by commitment and opening workspaces.
+#[derive(Clone, Copy)]
+pub enum OneHotSources<'a> {
+    K16(&'a DeviceK16Sources),
+    K256(&'a DeviceK256Sources),
+}
+
+impl<'a> From<&'a DeviceK16Sources> for OneHotSources<'a> {
+    fn from(source: &'a DeviceK16Sources) -> Self {
+        Self::K16(source)
+    }
+}
+impl<'a> From<&'a DeviceK256Sources> for OneHotSources<'a> {
+    fn from(source: &'a DeviceK256Sources) -> Self {
+        Self::K256(source)
+    }
+}
+impl<'a> OneHotSources<'a> {
+    pub(crate) fn one_hot_k(self) -> usize {
+        match self {
+            Self::K16(_) => 16,
+            Self::K256(_) => 256,
+        }
+    }
+    pub(crate) fn num_columns(self) -> usize {
+        match self {
+            Self::K16(s) => s.sources.len(),
+            Self::K256(s) => s.num_columns,
+        }
+    }
+    pub(crate) fn stored_rows(self) -> usize {
+        match self {
+            Self::K16(s) => s.sources.first().map_or(0, |s| s.chunks),
+            Self::K256(s) => s.stored_rows,
+        }
+    }
+    /// Full logical row extent, including the omitted zero suffix.
+    pub fn logical_rows(self) -> usize {
+        match self {
+            Self::K16(s) => s.sources.first().map_or(0, |s| s.fields / 16),
+            Self::K256(s) => s.logical_rows,
+        }
+    }
+    pub(crate) fn hot(self) -> &'a DeviceBuffer<u8> {
+        match self {
+            Self::K16(s) => &s.hot,
+            Self::K256(s) => &s.hot,
+        }
+    }
+    pub(crate) fn zero_masks(self) -> Option<&'a DeviceBuffer<u64>> {
+        match self {
+            Self::K16(_) => None,
+            Self::K256(s) => Some(&s.zero_masks),
+        }
+    }
+}

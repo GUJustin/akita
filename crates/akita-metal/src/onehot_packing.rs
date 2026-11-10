@@ -1,4 +1,4 @@
-//! Base-field coefficient packing over retained K16/D512 trace selectors.
+//! Base-field coefficient packing over retained K16/D512 and K256/D128/D512 trace selectors.
 
 use std::time::Duration;
 
@@ -8,10 +8,14 @@ use jolt_field::Prime128OffsetA7F7 as F;
 use jolt_metal::runtime::{Batch, Binding, DeviceBuffer, Grid};
 
 use crate::library::Instance;
-use crate::onehot::{to_u32, to_u64, DeviceK16Sources};
+use crate::onehot::{to_u32, to_u64, OneHotSources};
 use crate::{AkitaMetal, AkitaMetalError};
 
 const D: usize = 512;
+// Each unsigned radix-16 atomic sum is at most 32768 * 65535 < i32::MAX.
+const ROWS_PER_PARTIAL: usize = 32768;
+const BUCKETS: &str = "akita_k256_packing_partials_fp128";
+const REDUCE: &str = "akita_k256_packing_reduce_fp128";
 const TILE: usize = 1024;
 const THREADS: usize = 256;
 const MAX_BUFFER_BYTES: usize = 64 << 20;
@@ -23,8 +27,10 @@ const BIN_COMBINE: &str = "akita_onehot_packing_bins_combine_fp128";
 const BIN_SUBRING: usize = 128;
 const BIN_STRIDE: usize = 4;
 
-pub(crate) fn instances() -> [Instance; 5] {
+pub(crate) fn instances() -> [Instance; 7] {
     [
+        ("akita_k256_packing_partials", BUCKETS),
+        ("akita_k256_packing_reduce", REDUCE),
         ("akita_onehot_packing_gather", GATHER),
         ("akita_onehot_packing_combine", COMBINE),
         ("akita_onehot_packing_weights", BIN_WEIGHTS),
@@ -42,6 +48,8 @@ pub(crate) fn instances() -> [Instance; 5] {
 /// prepared opening point and supplies its canonical position/packing weights.
 #[derive(Clone, Copy, Debug)]
 pub struct OneHotPackingShape {
+    pub one_hot_k: usize,
+    pub ring_dimension: usize,
     pub num_positions: usize,
     pub blocks_per_column: usize,
     pub num_columns: usize,
@@ -51,16 +59,38 @@ pub struct OneHotPackingShape {
 impl OneHotPackingShape {
     /// Arithmetic and memory admission, without allocations or GPU work.
     pub fn is_supported(self) -> bool {
-        self.num_positions.is_power_of_two()
+        let k256 = self.one_hot_k == 256;
+        let rows = checked::product([self.num_positions, self.ring_dimension])
+            .and_then(|fields| checked::exact_div(fields, self.one_hot_k));
+        matches!(
+            (self.one_hot_k, self.ring_dimension),
+            (16, 512) | (256, 128 | 512)
+        ) && self.num_positions.is_power_of_two()
             && u32::try_from(self.num_positions).is_ok()
             && self.blocks_per_column > 0
             && u32::try_from(self.blocks_per_column).is_ok()
             && (1..=64).contains(&self.num_columns)
             && self.subring_dimension.is_power_of_two()
-            && self.subring_dimension <= D
+            && self.subring_dimension <= self.ring_dimension
+            && (!k256 || self.subring_dimension <= 256)
             && [
-                Some(self.num_positions),
-                checked::product([self.num_columns, self.num_positions.div_ceil(TILE), D]),
+                if k256 {
+                    checked::exact_div(self.ring_dimension, self.subring_dimension)
+                        .and_then(|stride| checked::product([self.num_positions, stride]))
+                } else {
+                    Some(self.num_positions)
+                },
+                if k256 {
+                    rows.and_then(|rows| {
+                        checked::product([
+                            self.num_columns,
+                            rows.div_ceil(ROWS_PER_PARTIAL),
+                            self.subring_dimension,
+                        ])
+                    })
+                } else {
+                    checked::product([self.num_columns, self.num_positions.div_ceil(TILE), D])
+                },
                 checked::product([
                     self.num_columns,
                     self.blocks_per_column,
@@ -79,15 +109,13 @@ impl OneHotPackingShape {
     // Both kernels use this exact checked source/window and output ordering.
     fn window(
         self,
-        sources: &DeviceK16Sources,
+        sources: OneHotSources<'_>,
         first_block: usize,
         next_block: usize,
     ) -> Result<PackingWindow, AkitaMetalError> {
-        let source = sources
-            .sources
-            .first()
-            .ok_or_else(|| shape_error("packing has no source"))?;
-        let rings = checked::exact_div(source.fields, D)
+        let fields = checked::product([sources.logical_rows(), sources.one_hot_k()])
+            .ok_or_else(|| shape_error("packing source extent overflows"))?;
+        let rings = checked::exact_div(fields, self.ring_dimension)
             .ok_or_else(|| shape_error("packing sources require whole rings"))?;
         let blocks = rings.div_ceil(self.num_positions);
         let end = first_block
@@ -96,27 +124,32 @@ impl OneHotPackingShape {
         if first_block != next_block
             || blocks == 0
             || end > self.blocks_per_column
-            || sources.sources.len() != self.num_columns
-            || sources.sources.iter().enumerate().any(|(column, layout)| {
-                layout.fields != source.fields
-                    || layout.chunks != source.chunks
-                    || layout.hot_offset != column
-                    || layout.hot_stride != self.num_columns
-            })
+            || sources.one_hot_k() != self.one_hot_k
+            || sources.num_columns() != self.num_columns
+            || sources.stored_rows() > sources.logical_rows()
             || (!rings.is_multiple_of(self.num_positions) && end != self.blocks_per_column)
         {
             return Err(shape_error("packing source window disagrees with geometry"));
         }
         let base_params = PackingParams {
-            prefix_rows: to_u64(source.chunks)?,
+            prefix_rows: to_u64(sources.stored_rows())?,
             positions: to_u32(self.num_positions)?,
             columns: to_u32(self.num_columns)?,
             blocks_per_column: to_u32(self.blocks_per_column)?,
             subring: to_u32(self.subring_dimension)?,
-            tiles: to_u32(self.num_positions.div_ceil(TILE))?,
+            tiles: to_u32(if self.one_hot_k == 256 {
+                checked::product([self.num_positions, self.ring_dimension])
+                    .and_then(|fields| checked::exact_div(fields, 256))
+                    .ok_or_else(|| shape_error("packing rows overflow"))?
+                    .div_ceil(ROWS_PER_PARTIAL)
+            } else {
+                self.num_positions.div_ceil(TILE)
+            })?,
             local_block: 0,
             output_block: 0,
             logical_rings: to_u32(rings)?,
+            ring_dimension: to_u32(self.ring_dimension)?,
+            padding: 0,
         };
         // Binding borrows include inline values until command completion.
         let params = (0..blocks)
@@ -148,6 +181,8 @@ struct PackingParams {
     local_block: u32,
     output_block: u32,
     logical_rings: u32,
+    ring_dimension: u32,
+    padding: u32,
 }
 
 struct PackingWindow {
@@ -180,15 +215,19 @@ impl<'a> OneHotPackingWorkspace<'a> {
     ) -> Result<Self, AkitaMetalError> {
         if !shape.is_supported()
             || position_weights.len() != shape.num_positions
-            || checked::product([packing_weights.len(), shape.subring_dimension]) != Some(D)
+            || checked::product([packing_weights.len(), shape.subring_dimension])
+                != Some(shape.ring_dimension)
         {
             return Err(shape_error("unsupported coefficient-packing geometry"));
         }
         // The bounded four-bin route is selected before either route's
         // private buffers. Unsupported tables/resources retain ordinary packing;
         // pipeline lookup and allocation failures remain real errors.
-        let combined_len = checked::product([shape.num_positions, BIN_STRIDE]);
-        let mut bins = shape.subring_dimension == BIN_SUBRING
+        let k256 = shape.one_hot_k == 256;
+        let stride = shape.ring_dimension / shape.subring_dimension;
+        let combined_len = checked::product([shape.num_positions, stride]);
+        let mut bins = !k256
+            && shape.subring_dimension == BIN_SUBRING
             && combined_len
                 .and_then(|len| len.checked_mul(size_of::<F>()))
                 .is_some_and(|bytes| bytes <= MAX_BUFFER_BYTES);
@@ -205,7 +244,11 @@ impl<'a> OneHotPackingWorkspace<'a> {
             }
         }
         if !bins {
-            for name in [GATHER, COMBINE] {
+            for name in if k256 {
+                [BIN_WEIGHTS, BUCKETS, REDUCE].as_slice()
+            } else {
+                [GATHER, COMBINE].as_slice()
+            } {
                 let pipeline = metal.pipeline(name)?;
                 if pipeline.max_total_threads_per_threadgroup() < THREADS
                     || pipeline.static_threadgroup_memory_length()
@@ -215,15 +258,29 @@ impl<'a> OneHotPackingWorkspace<'a> {
                 }
             }
         }
-        let tiles = shape.num_positions.div_ceil(TILE);
-        let partial_len =
-            checked::product([shape.num_columns, tiles, if bins { BIN_SUBRING } else { D }])
-                .ok_or_else(|| shape_error("packing partial size overflows"))?;
+        let tiles = if k256 {
+            checked::product([shape.num_positions, shape.ring_dimension])
+                .and_then(|fields| checked::exact_div(fields, 256))
+                .ok_or_else(|| shape_error("packing rows overflow"))?
+                .div_ceil(ROWS_PER_PARTIAL)
+        } else {
+            shape.num_positions.div_ceil(TILE)
+        };
+        let partial_len = checked::product([
+            shape.num_columns,
+            tiles,
+            if bins || k256 {
+                shape.subring_dimension
+            } else {
+                D
+            },
+        ])
+        .ok_or_else(|| shape_error("packing partial size overflows"))?;
         let combine_len = checked::product([shape.num_columns, shape.subring_dimension])
             .ok_or_else(|| shape_error("packing block size overflows"))?;
         let output_len = checked::product([combine_len, shape.blocks_per_column])
             .ok_or_else(|| shape_error("packing output size overflows"))?;
-        let combined = if bins {
+        let combined = if bins || k256 {
             Some(DeviceBuffer::zeroed(
                 metal.device(),
                 combined_len.ok_or_else(|| shape_error("combined weight size overflows"))?,
@@ -231,7 +288,10 @@ impl<'a> OneHotPackingWorkspace<'a> {
         } else {
             None
         };
-        let gather_len = if bins {
+        let gather_len = if k256 {
+            checked::product([shape.num_columns, tiles, THREADS])
+                .ok_or_else(|| shape_error("packing bucket grid overflows"))?
+        } else if bins {
             checked::exact_div(partial_len, BIN_STRIDE)
                 .ok_or_else(|| shape_error("binned gather size is not exact"))?
         } else {
@@ -254,15 +314,18 @@ impl<'a> OneHotPackingWorkspace<'a> {
 
     /// Writes the next window's block partials. Missing stored rows contribute
     /// zero, and unvisited trailing logical blocks keep their initialized zero.
-    pub fn accumulate(
+    pub fn accumulate<'s>(
         &mut self,
-        sources: &DeviceK16Sources,
+        sources: impl Into<OneHotSources<'s>>,
         first_block: usize,
     ) -> Result<Duration, AkitaMetalError> {
+        let sources = sources.into();
         let window = self.shape.window(sources, first_block, self.next_block)?;
         let _span = tracing::info_span!(
             "metal_trace_packing_kernel",
-            algorithm = if self.combined.is_some() {
+            algorithm = if self.shape.one_hot_k == 256 {
+                "k256_buckets"
+            } else if self.combined.is_some() {
                 "four_bins"
             } else {
                 "coefficient"
@@ -275,11 +338,14 @@ impl<'a> OneHotPackingWorkspace<'a> {
             prepare_weights = self.combined.is_some() && !self.prepared,
         )
         .entered();
-        let positions = to_u32(self.shape.num_positions)?;
+        let weight_shape = [
+            to_u32(self.shape.num_positions)?,
+            to_u32(self.shape.ring_dimension / self.shape.subring_dimension)?,
+        ];
         let mut batch = Batch::new(self.metal.device())?;
         if let Some(combined) = &self.combined {
             if !self.prepared {
-                // SAFETY: four lanes per position fully initialize combined.
+                // SAFETY: stride lanes per position fully initialize combined.
                 // Canonical input weights cover every load; all readers follow
                 // this complete writer in the same tracked compute encoder.
                 unsafe {
@@ -289,7 +355,7 @@ impl<'a> OneHotPackingWorkspace<'a> {
                             Binding::buffer(&self.positions),
                             Binding::buffer(&self.packing),
                             Binding::buffer(combined),
-                            Binding::value(&positions),
+                            Binding::value(&weight_shape),
                         ],
                         Grid::linear(combined.len(), THREADS),
                     )?;
@@ -297,6 +363,38 @@ impl<'a> OneHotPackingWorkspace<'a> {
             }
         }
         for params in &window.params {
+            if let Some(masks) = sources.zero_masks() {
+                let weights = self
+                    .combined
+                    .as_ref()
+                    .ok_or_else(|| shape_error("K256 packing weights unavailable"))?;
+                // SAFETY: each tile writes every bucket before reduction. At
+                // most 32768 unsigned 16-bit values enter an atomic digit;
+                // prefix and half-ring guards bound every source/weight read.
+                unsafe {
+                    batch.dispatch_unchecked(
+                        self.metal.pipeline(BUCKETS)?,
+                        &[
+                            Binding::buffer(sources.hot()),
+                            Binding::buffer(weights),
+                            Binding::buffer(&self.partials),
+                            Binding::buffer(masks),
+                            Binding::value(params),
+                        ],
+                        Grid::linear(self.gather_len, THREADS),
+                    )?;
+                    batch.dispatch_unchecked(
+                        self.metal.pipeline(REDUCE)?,
+                        &[
+                            Binding::buffer(&self.partials),
+                            Binding::buffer(&self.output),
+                            Binding::value(params),
+                        ],
+                        Grid::linear(self.combine_len, THREADS),
+                    )?;
+                }
+                continue;
+            }
             let (gather, combine, weights) = match &self.combined {
                 Some(combined) => (BIN_GATHER, BIN_COMBINE, combined),
                 None => (GATHER, COMBINE, &self.positions),
@@ -309,7 +407,7 @@ impl<'a> OneHotPackingWorkspace<'a> {
                 batch.dispatch_unchecked(
                     self.metal.pipeline(gather)?,
                     &[
-                        Binding::buffer(&sources.hot),
+                        Binding::buffer(sources.hot()),
                         Binding::buffer(weights),
                         Binding::buffer(&self.partials),
                         Binding::value(params),

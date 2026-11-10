@@ -1,4 +1,4 @@
-//! Integer root folding of K16/D512 sources by sparse ring challenges.
+//! Integer root folding of K16/D512 and K256/D128/D512 sources by sparse ring challenges.
 
 use std::{ops::Range, time::Duration};
 
@@ -6,10 +6,10 @@ use akita_error::checked;
 use bytemuck::{Pod, Zeroable};
 use jolt_metal::runtime::{Batch, Binding, DeviceBuffer, Grid};
 
-use crate::onehot::{to_u32, to_u64, DeviceK16Sources};
+use crate::onehot::{to_u32, to_u64, OneHotSources};
 use crate::{AkitaMetal, AkitaMetalError};
 
-/// Borrowed terms of a degree-512 challenge polynomial. Repeated positions
+/// Borrowed terms of a degree-selected challenge polynomial. Repeated positions
 /// add their coefficients; sampler-family validation stays with the caller.
 #[derive(Clone, Copy, Debug)]
 pub struct OneHotFoldChallenge<'a> {
@@ -18,12 +18,14 @@ pub struct OneHotFoldChallenge<'a> {
 }
 
 pub(crate) const FOLD: &str = "akita_k16_sparse_fold";
-const D: usize = 512;
+pub(crate) const FOLD_K256: &str = "akita_k256_sparse_fold";
 const THREADS: usize = 256;
 
 /// Logical geometry shared by every column; chunk ranges partition its blocks.
 #[derive(Clone, Copy, Debug)]
 pub struct OneHotFoldShape {
+    pub one_hot_k: usize,
+    pub ring_dimension: usize,
     pub num_positions: usize,
     pub blocks_per_column: usize,
     pub num_columns: usize,
@@ -38,7 +40,7 @@ struct FoldParams {
     blocks_per_column: u32,
     first_block: u32,
     chunks: u32,
-    padding: u32,
+    ring_dimension: u32,
 }
 
 #[repr(C)]
@@ -49,7 +51,7 @@ struct SparseTerm {
 }
 
 /// Owns one compressed integer output, reused across consecutive trace windows.
-/// Challenges are sparse degree-512 rings in column/block order, without an
+/// Challenges are sparse degree-selected rings in column/block order, without an
 /// embedding restriction. Output is position/chunk/coefficient.
 pub struct OneHotFoldWorkspace<'a> {
     metal: &'a AkitaMetal,
@@ -69,13 +71,19 @@ impl<'a> OneHotFoldWorkspace<'a> {
         chunk_ranges: &[Range<usize>],
     ) -> Result<Self, AkitaMetalError> {
         let OneHotFoldShape {
+            one_hot_k,
+            ring_dimension,
             num_positions,
             blocks_per_column,
             num_columns,
         } = shape;
         let count = checked::product([num_columns, blocks_per_column])
             .ok_or_else(|| AkitaMetalError::Shape("fold challenge count overflows".into()))?;
-        if num_positions == 0
+        if !matches!((one_hot_k, ring_dimension), (16, 512) | (256, 128 | 512))
+            || checked::product([num_positions, ring_dimension])
+                .and_then(|fields| checked::exact_div(fields, one_hot_k))
+                .is_none_or(|rows| rows == 0)
+            || num_positions == 0
             || blocks_per_column == 0
             || !(1..=64).contains(&num_columns)
             || count >= 1 << 26
@@ -94,7 +102,7 @@ impl<'a> OneHotFoldWorkspace<'a> {
                 || challenge
                     .positions
                     .iter()
-                    .any(|&position| position >= D as u32)
+                    .any(|&position| position >= ring_dimension as u32)
             {
                 return Err(AkitaMetalError::Shape(
                     "invalid sparse challenge terms".into(),
@@ -144,18 +152,20 @@ impl<'a> OneHotFoldWorkspace<'a> {
                 "fold chunks omit logical blocks".into(),
             ));
         }
-        let len = checked::product([num_positions, chunk_ranges.len(), D])
+        let len = checked::product([num_positions, chunk_ranges.len(), ring_dimension])
             .ok_or_else(|| AkitaMetalError::Shape("fold output size overflows".into()))?;
         to_u32(len)?;
         to_u32(num_positions)?;
         to_u32(blocks_per_column)?;
         to_u32(chunk_ranges.len())?;
-        let pipeline = metal.pipeline(FOLD)?;
+        let pipeline = metal.pipeline(if one_hot_k == 16 { FOLD } else { FOLD_K256 })?;
         if pipeline.thread_execution_width() != 32
             || pipeline.max_total_threads_per_threadgroup() < THREADS
+            || pipeline.static_threadgroup_memory_length()
+                > metal.device().limits().max_threadgroup_memory_length
         {
             return Err(AkitaMetalError::Shape(
-                "root fold requires SIMD32 and 256 threads per group".into(),
+                "root fold requires SIMD32, 256 threads and supported scratch".into(),
             ));
         }
         Ok(Self {
@@ -172,16 +182,15 @@ impl<'a> OneHotFoldWorkspace<'a> {
     /// Adds the next whole-block window, whose stored suffix may be omitted.
     /// Consecutive windows prevent double counting and preserve the checked
     /// integer bound. The final window may contain an incomplete block.
-    pub fn accumulate(
+    pub fn accumulate<'s>(
         &mut self,
-        sources: &DeviceK16Sources,
+        sources: impl Into<OneHotSources<'s>>,
         first_block: usize,
     ) -> Result<Duration, AkitaMetalError> {
-        let source = sources
-            .sources
-            .first()
-            .ok_or_else(|| AkitaMetalError::Shape("fold has no source columns".into()))?;
-        let rings = checked::exact_div(source.fields, D)
+        let sources = sources.into();
+        let fields = checked::product([sources.logical_rows(), sources.one_hot_k()])
+            .ok_or_else(|| AkitaMetalError::Shape("fold source size overflows".into()))?;
+        let rings = checked::exact_div(fields, self.shape.ring_dimension)
             .ok_or_else(|| AkitaMetalError::Shape("fold sources require whole rings".into()))?;
         let blocks = checked::div_ceil(rings, self.shape.num_positions)
             .ok_or_else(|| AkitaMetalError::Shape("fold window size overflows".into()))?;
@@ -190,11 +199,9 @@ impl<'a> OneHotFoldWorkspace<'a> {
         if first_block != self.next_block
             || end > self.shape.blocks_per_column
             || blocks == 0
-            || sources.sources.len() != self.shape.num_columns
-            || sources
-                .sources
-                .iter()
-                .any(|column| column.fields != source.fields || column.chunks != source.chunks)
+            || sources.one_hot_k() != self.shape.one_hot_k
+            || sources.num_columns() != self.shape.num_columns
+            || sources.stored_rows() > sources.logical_rows()
             || (!rings.is_multiple_of(self.shape.num_positions)
                 && end != self.shape.blocks_per_column)
         {
@@ -212,33 +219,47 @@ impl<'a> OneHotFoldWorkspace<'a> {
             })
             .collect::<Result<Vec<_>, AkitaMetalError>>()?;
         let params = FoldParams {
-            prefix_rows: to_u64(source.chunks)?,
+            prefix_rows: to_u64(sources.stored_rows())?,
             positions: to_u32(self.shape.num_positions)?,
             columns: to_u32(self.shape.num_columns)?,
             blocks_per_column: to_u32(self.shape.blocks_per_column)?,
             first_block: to_u32(first_block)?,
             chunks: to_u32(self.ranges.len())?,
-            padding: 0,
+            ring_dimension: to_u32(self.shape.ring_dimension)?,
         };
         let grid = checked::product([self.shape.num_positions, self.ranges.len(), THREADS])
             .ok_or_else(|| AkitaMetalError::Shape("fold grid size overflows".into()))?;
         let device_ranges = DeviceBuffer::from_slice(self.metal.device(), &ranges)?;
+        let (pipeline, zero_masks) = match sources.one_hot_k() {
+            16 => (FOLD, None),
+            256 => (
+                FOLD_K256,
+                Some(sources.zero_masks().ok_or_else(|| {
+                    AkitaMetalError::Shape("K256 fold requires zero-selection masks".into())
+                })?),
+            ),
+            _ => return Err(AkitaMetalError::Shape("unsupported fold source K".into())),
+        };
+        let mut bindings = vec![
+            Binding::buffer(sources.hot()),
+            Binding::buffer(&self.terms),
+            Binding::buffer(&self.output),
+            Binding::value(&params),
+            Binding::buffer(&device_ranges),
+            Binding::buffer(&self.offsets),
+        ];
+        if let Some(masks) = zero_masks {
+            bindings.push(Binding::buffer(masks));
+        }
         let mut batch = Batch::new(self.metal.device())?;
         // SAFETY: each group owns one position/chunk pair and writes exactly
-        // 512 coefficients. Prefix checks guard every selector load. The
-        // constructor bounds challenge indices and every integer partial sum;
-        // consecutive windows preserve that bound across completed dispatches.
+        // ring_dimension coefficients. Prefix checks guard selectors and K256 masks.
+        // Constructor bounds cover every signed partial sum. Consecutive
+        // completed windows preserve that bound without double counting.
         unsafe {
             batch.dispatch_unchecked(
-                self.metal.pipeline(FOLD)?,
-                &[
-                    Binding::buffer(&sources.hot),
-                    Binding::buffer(&self.terms),
-                    Binding::buffer(&self.output),
-                    Binding::value(&params),
-                    Binding::buffer(&device_ranges),
-                    Binding::buffer(&self.offsets),
-                ],
+                self.metal.pipeline(pipeline)?,
+                &bindings,
                 Grid::linear(grid, THREADS),
             )?;
         }

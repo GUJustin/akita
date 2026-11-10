@@ -1,6 +1,6 @@
 //! Bounded K256 radix26 panels over a borrowed raw setup key.
 //!
-//! D128 uses the donor four-position/64-task schedule with the canonical rank4
+//! D128 uses the donor four-position/32-task schedule with the canonical rank4
 //! setup; D512 retains the held one-position/16-task schedule. Both share the
 //! current field reduction and explicit committed-zero source representation.
 use std::time::Duration;
@@ -115,7 +115,7 @@ impl<'a> OneHotPanelWorkspace<'a> {
             return Ok(None);
         }
         let (tasks_per_group, threads, bands, kernel) = if degree == 128 {
-            (64, 1024, 1, COMMIT_D128)
+            (32, 512, 1, COMMIT_D128)
         } else {
             (16, 512, 2, COMMIT_D512)
         };
