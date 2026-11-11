@@ -466,7 +466,7 @@ fn commitment_bytes_ignore_opening_method_and_profiles_reject_tensor_sources() {
     {
         let digits = canonical.inner().digits;
         let mut planes = vec![[0i8; D]; digits.num_digits];
-        akita_algebra::CyclotomicRing::<F, D>::from_coefficients(coefficients.try_into().unwrap())
+        akita_algebra::CyclotomicRing::<F, D>::from_coefficients(*coefficients)
             .balanced_decompose_pow2_i8_into_with_params(
                 &mut planes,
                 &akita_algebra::ring::cyclotomic::BalancedDecomposePow2Params::new(
