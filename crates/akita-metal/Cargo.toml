@@ -31,7 +31,7 @@ workspace = true
 
 [dev-dependencies]
 akita-cpu-backend = { version = "0.1.0", path = "../akita-cpu-backend", default-features = false, features = [
-  "transcript-blake2b",
+  "transcript-keccak",
 ] }
 akita-params = { version = "0.1.0", path = "../akita-params", default-features = false }
 akita-types = { version = "0.1.0", path = "../akita-types", default-features = false }
