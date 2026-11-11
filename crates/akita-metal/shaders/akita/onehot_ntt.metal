@@ -206,3 +206,32 @@ kernel void akita_onehot_limb_combine(
     out[i] = sum;
 }
 } // namespace akita
+
+namespace akita {
+template <uint MODULUS>
+kernel void onehot_key_transform(
+    device const uint4* coefficients [[buffer(0)]],
+    device const int* tables [[buffer(1)]],
+    device uint* transformed [[buffer(2)]],
+    constant NttPrime& input_prime [[buffer(3)]],
+    uint ring [[threadgroup_position_in_grid]],
+    uint tid [[thread_index_in_threadgroup]]) {
+    NttPrime prime = input_prime;
+    prime.p = int(MODULUS);
+    threadgroup int work[4096];
+    uint4 lo = coefficients[ulong(ring) * 512 + tid];
+    uint4 hi = coefficients[ulong(ring) * 512 + tid + 256];
+    for (uint limb = 0; limb < 8; limb++) {
+        uint shift = (limb % 2) * 16;
+        work[limb * 512 + tid] = from_canonical(prime, int((lo[limb / 2] >> shift) & 65535));
+        work[limb * 512 + tid + 256] = from_canonical(prime, int((hi[limb / 2] >> shift) & 65535));
+    }
+    forward_negacyclic<512, 8>(work, prime, tables, tid);
+    for (uint limb = 0; limb < 8; limb++) {
+        uint low_frequency = metal::reverse_bits(tid) >> 23;
+        uint high_frequency = metal::reverse_bits(tid + 256) >> 23;
+        transformed[ulong(ring) * 4096 + limb * 512 + tid] = uint(normalize(prime, work[limb * 512 + low_frequency]));
+        transformed[ulong(ring) * 4096 + limb * 512 + tid + 256] = uint(normalize(prime, work[limb * 512 + high_frequency]));
+    }
+}
+}

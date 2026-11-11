@@ -51,6 +51,11 @@ pub(crate) fn instances() -> Vec<Instance> {
             args: format!("{}u", F::C),
             host_name: COMBINE.into(),
         }))
+        .chain(Q128_RAW_PRIMES.first().map(|prime| Instance {
+            template: "onehot_key_transform",
+            args: format!("{prime}u"),
+            host_name: key::PREPARE_KEY.into(),
+        }))
         .chain(shared::instances())
         .collect()
 }

@@ -1,18 +1,23 @@
 //! Reusable field-key preparation; no witness dimensions enter this step.
 
+use std::mem::MaybeUninit;
+
 use akita_algebra::ntt::butterfly::forward_ntt;
 use akita_algebra::ntt::{NttTwiddles, I32_LAZY_DOT_BATCH};
 use akita_algebra::tables::Q128_RAW_PRIMES;
 use akita_algebra::{NttKernelPlan, NttPrime};
 use akita_error::checked;
 use jolt_field::Prime128OffsetA7F7;
-use jolt_metal::runtime::DeviceBuffer;
+use jolt_metal::runtime::{Batch, Binding, DeviceBuffer, Grid};
+
+use super::DevicePrime;
+use crate::onehot::to_u32;
 
 use crate::{AkitaMetal, AkitaMetalError};
 
 pub(super) const D: usize = 512;
 pub(super) const LIMBS: usize = 8;
-pub(super) const LIMB_BITS: usize = 16;
+pub(super) const PREPARE_KEY: &str = "akita_onehot_prepare_key_fp128";
 pub(super) const ROWS: usize = D / 16;
 
 /// All rings of a flat Fp128 key, split into 16-bit limbs and transformed.
@@ -32,7 +37,6 @@ impl DeviceOneHotNttKey {
     /// Prepares every complete degree-512 ring, with no source-length input.
     #[expect(
         clippy::arithmetic_side_effects,
-        clippy::indexing_slicing,
         reason = "fixed-size limbs/rings and checked allocation dimensions bound every operation"
     )]
     pub fn new(
@@ -55,7 +59,6 @@ impl DeviceOneHotNttKey {
         }
         let prime = NttPrime::new(modulus);
         let twiddles = NttTwiddles::<i32, D>::compute(prime);
-        let plan = NttKernelPlan::detect::<i32>();
         // Centering must recover the integer convolution without wraparound.
         // Round down to complete lazy-dot batches; this is 252 positions for
         // the current Q128 prime and six-product batch.
@@ -69,46 +72,54 @@ impl DeviceOneHotNttKey {
         let len = checked::product([coefficients.len(), LIMBS]).ok_or_else(|| {
             AkitaMetalError::Shape("the transformed key length overflows usize".into())
         })?;
-        let mut transformed = Vec::new();
-        transformed.try_reserve_exact(len).map_err(|_| {
-            AkitaMetalError::Shape(format!("cannot stage {len} transformed key words"))
-        })?;
-        transformed.resize(len, 0);
-        let prepare_ring = |(out, ring): (&mut [u32], &[Prime128OffsetA7F7])| {
-            for (limb, out) in out.as_chunks_mut::<D>().0.iter_mut().enumerate() {
-                let mut values = std::array::from_fn(|i| {
-                    let value =
-                        (ring[i].to_canonical_u128() >> (limb * LIMB_BITS)) & u128::from(u16::MAX);
-                    prime.from_canonical(value as i32)
-                });
-                forward_ntt(&mut values, prime, &twiddles, plan);
-                // Akita's DIF output is bit-reversed. The specialized K16
-                // transform writes natural frequencies with coalesced stores.
-                for (frequency, out) in out.iter_mut().enumerate() {
-                    let reversed = frequency.reverse_bits() >> (usize::BITS - D.ilog2());
-                    *out = prime.normalize(values[reversed]).raw() as u32;
-                }
-            }
-        };
-        #[cfg(feature = "parallel")]
+        let device = metal.device();
+        let pipeline = metal.pipeline(PREPARE_KEY)?;
+        if pipeline.max_total_threads_per_threadgroup() < D / 2
+            || pipeline.static_threadgroup_memory_length()
+                > device.limits().max_threadgroup_memory_length
         {
-            use rayon::prelude::*;
-            transformed
-                .par_chunks_exact_mut(D * LIMBS)
-                .zip(coefficients.par_chunks_exact(D))
-                .for_each(prepare_ring);
+            return Err(AkitaMetalError::Shape(
+                "the key transform exceeds the device threadgroup limits".into(),
+            ));
         }
-        #[cfg(not(feature = "parallel"))]
-        transformed
-            .as_chunks_mut::<{ D * LIMBS }>()
-            .0
-            .iter_mut()
-            .zip(coefficients.as_chunks::<D>().0.iter())
-            .for_each(|(out, ring)| prepare_ring((out, ring)));
+        let transformed = DeviceBuffer::<MaybeUninit<u32>>::uninit(device, len)?;
+        if !coefficients.is_empty() {
+            let threads = checked::product([coefficients.len() / D, D / 2])
+                .ok_or_else(|| AkitaMetalError::Shape("the key grid overflows usize".into()))?;
+            to_u32(threads)?;
+            let coefficients = DeviceBuffer::from_slice(device, coefficients)?;
+            let ntt_tables: Vec<_> = twiddles
+                .negacyclic_tables()
+                .into_iter()
+                .flat_map(|row| row.iter().map(|value| value.raw()))
+                .collect();
+            let ntt_tables = DeviceBuffer::from_slice(device, &ntt_tables)?;
+            let device_prime = DevicePrime::from(prime);
+            let mut batch = Batch::new(device)?;
+            // SAFETY: each group reads one complete 512-coefficient ring and
+            // writes all eight limb spectra. Fp128 stores canonical little-endian
+            // limbs, matching the shader's uint4 view. All bindings live to wait.
+            unsafe {
+                batch.dispatch_unchecked(
+                    pipeline,
+                    &[
+                        Binding::buffer(&coefficients),
+                        Binding::buffer(&ntt_tables),
+                        Binding::buffer(&transformed),
+                        Binding::value(&device_prime),
+                    ],
+                    Grid::linear(threads, D / 2),
+                )?;
+            }
+            let _ = batch.commit_and_wait()?;
+        }
+        // SAFETY: successful completion writes every word; an empty key has
+        // no logical elements to initialize.
+        let transformed = unsafe { transformed.assume_init()? };
         let tables = transform_tables(prime, &twiddles);
         Ok(Self {
             coefficient_count: coefficients.len(),
-            transformed: DeviceBuffer::from_slice(metal.device(), &transformed)?,
+            transformed,
             tables: DeviceBuffer::from_slice(metal.device(), &tables)?,
             prime,
             reconstruction_positions,
