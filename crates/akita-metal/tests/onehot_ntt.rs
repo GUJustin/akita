@@ -112,6 +112,14 @@ fn check_shapes<const D: usize>(
                 || [
                     0,
                     1,
+                    // Three-entry direct path and four-entry NTT fallback.
+                    32,
+                    33,
+                    34,
+                    64,
+                    65,
+                    66,
+                    67,
                     251 * D / k,
                     252 * D / k,
                     511 * D / k,

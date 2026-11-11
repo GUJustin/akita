@@ -143,7 +143,7 @@ fn transform_tables(prime: NttPrime<i32>, twiddles: &NttTwiddles<i32, D>) -> Vec
             modulus - value
         }
     });
-    let mut tables = Vec::with_capacity(16 * ROWS * ROWS + 16 + D + 2 * D + 16 * D);
+    let mut tables = Vec::with_capacity(16 * ROWS * ROWS + 16 + D + 2 * D + 16 * D + 2 * D);
     for digit in 0..16 {
         for row in 0..ROWS {
             for frequency in 0..ROWS {
@@ -179,5 +179,6 @@ fn transform_tables(prime: NttPrime<i32>, twiddles: &NttTwiddles<i32, D>) -> Vec
             tables.push(prime.to_canonical(values[reversed]) as u32);
         }
     }
+    tables.extend(powers);
     tables
 }

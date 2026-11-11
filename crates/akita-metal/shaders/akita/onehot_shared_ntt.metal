@@ -36,25 +36,42 @@ kernel void akita_onehot_shared_source(
             for (uint v = 0; v < 16; v++)
                 a[v] = tables[17936 + kind * 512 + v * 32 + lane];
         } else if (kind != 255) {
-            for (uint v = 0; v < 16; v++) bins[bin_base + v * 32] = 0;
-            // All lanes reach every broadcast. Only live input lanes load a
-            // selector; the uniform loop requests exactly those lanes.
             uint local_digit = 255;
             if (lane < present)
                 local_digit = hot[source.hot_offset + (first + lane) * source.hot_stride];
-            for (uint row = 0; row < present; row++) {
-                uint digit = metal::simd_broadcast(local_digit, row);
-                if (digit != 255) {
-                    uint root = tables[(digit * 32 + row) * 32 + lane];
-                    uint offset = bin_base + digit * 32;
-                    bins[offset] = uint(csubp(prime, int(bins[offset] + root)));
+            uint mask = uint(metal::simd_ballot(local_digit != 255).operator unsigned long());
+            // Direct evaluation avoids the NTT for sparse nonempty blocks.
+            // The final table stores all 1024 powers of the odd-root generator.
+            if (metal::popcount(mask) <= 3) {
+                while (mask != 0) {
+                    uint row = metal::ctz(mask);
+                    uint digit = metal::simd_broadcast(local_digit, row);
+                    uint exponent = row * 16 + digit;
+                    for (uint v = 0; v < 16; v++) {
+                        uint frequency = v * 32 + lane;
+                        uint root = tables[26128 + (((2 * frequency + 1) * exponent) & 1023)];
+                        a[v] = uint(csubp(prime, int(a[v] + root)));
+                    }
+                    mask &= mask - 1;
                 }
-            }
-            for (uint v = 0; v < 16; v++) a[v] = bins[bin_base + v * 32];
-            onehot_ntt16(a, prime, tables + 16384, tables + 16392, MODULUS);
-            for (uint v = 0; v < 16; v++) {
-                uint rev = ((v & 1) << 3) | ((v & 2) << 1) | ((v & 4) >> 1) | ((v & 8) >> 3);
-                if (rev > v) { uint tmp = a[v]; a[v] = a[rev]; a[rev] = tmp; }
+            } else {
+                for (uint v = 0; v < 16; v++) bins[bin_base + v * 32] = 0;
+                // All lanes reach every broadcast. Only live input lanes load a
+                // selector; the uniform loop requests exactly those lanes.
+                for (uint row = 0; row < present; row++) {
+                    uint digit = metal::simd_broadcast(local_digit, row);
+                    if (digit != 255) {
+                        uint root = tables[(digit * 32 + row) * 32 + lane];
+                        uint offset = bin_base + digit * 32;
+                        bins[offset] = uint(csubp(prime, int(bins[offset] + root)));
+                    }
+                }
+                for (uint v = 0; v < 16; v++) a[v] = bins[bin_base + v * 32];
+                onehot_ntt16(a, prime, tables + 16384, tables + 16392, MODULUS);
+                for (uint v = 0; v < 16; v++) {
+                    uint rev = ((v & 1) << 3) | ((v & 2) << 1) | ((v & 4) >> 1) | ((v & 8) >> 3);
+                    if (rev > v) { uint tmp = a[v]; a[v] = a[rev]; a[rev] = tmp; }
+                }
             }
         }
     }
