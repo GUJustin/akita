@@ -96,33 +96,28 @@ kernel void akita_onehot_shared_dot(
         }
         metal::threadgroup_barrier(metal::mem_flags::mem_threadgroup);
         if (ring < p.rings) {
-            for (uint f = 0; f < 1; f++) {
-                uint frequency = lane + f * 32;
-                uint source[6] = {};
-                for (uint r = 0; r < DOT_BATCH; r++) if (first + r < end) {
-                    uint global_frequency = frequency_tile * 32 + frequency;
-                    ulong offset = (((ulong(part) * 8 + global_frequency / 64) * p.reconstruction_positions
-                        + first - begin + r) * p.rings + ring) * 64 + global_frequency % 64;
-                    source[r] = spectra[offset];
-                }
-                for (uint limb = 0; limb < 8; limb++) {
-                    ulong sum = 0;
-                    for (uint r = 0; r < DOT_BATCH; r++)
-                        sum += ulong(key_tile[(r * 8 + limb) * 32 + frequency]) * source[r];
-                    uint value = onehot_limb_dot_reduce(sum, prime, MODULUS);
-                    uint i = f * 8 + limb;
-                    acc[i] = uint(csubp(prime, int(acc[i] + value)));
-                }
+            uint frequency = frequency_tile * 32 + lane;
+            uint source[6] = {};
+            for (uint r = 0; r < DOT_BATCH; r++) if (first + r < end) {
+                ulong offset = (((ulong(part) * 8 + frequency / 64) * p.reconstruction_positions
+                    + first - begin + r) * p.rings + ring) * 64 + frequency % 64;
+                source[r] = spectra[offset];
+            }
+            for (uint limb = 0; limb < 8; limb++) {
+                ulong sum = 0;
+                for (uint r = 0; r < DOT_BATCH; r++)
+                    sum += ulong(key_tile[(r * 8 + limb) * 32 + lane]) * source[r];
+                uint value = onehot_limb_dot_reduce(sum, prime, MODULUS);
+                acc[limb] = uint(csubp(prime, int(acc[limb] + value)));
             }
         }
         // Inactive rounded output tasks still synchronize before tile reuse.
         metal::threadgroup_barrier(metal::mem_flags::mem_threadgroup);
     }
     if (ring < p.rings) {
-        for (uint f = 0; f < 1; f++)
-            for (uint limb = 0; limb < 8; limb++)
-                residues[((ulong(part) * p.rings + ring) * 8 + limb) * 512
-                    + frequency_tile * 32 + f * 32 + lane] = acc[f * 8 + limb];
+        for (uint limb = 0; limb < 8; limb++)
+            residues[((ulong(part) * p.rings + ring) * 8 + limb) * 512
+                + frequency_tile * 32 + lane] = acc[limb];
     }
 }
 
