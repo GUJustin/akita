@@ -77,37 +77,38 @@ kernel void akita_onehot_shared_dot(
     uint tid [[thread_index_in_threadgroup]]) {
     static_assert(DOT_BATCH == 6, "the shared tile has six key positions");
     uint tiles = (p.rings + 15) / 16;
-    uint tile = group % tiles, frequency_tile = (group / tiles) % 8;
-    uint part = group / (tiles * 8);
+    uint tile = group % tiles, frequency_tile = (group / tiles) % 16;
+    uint part = group / (tiles * 16);
     uint ring = tile * 16 + tid / 32, lane = tid % 32;
     uint begin = (p.first_chunk + part) * p.reconstruction_positions;
     uint end = metal::min(p.positions, begin + p.reconstruction_positions);
     NttPrime prime = p.prime;
     prime.p = int(MODULUS);
-    // 12 KiB, with no other static arrays; 24 KiB with validation doubling.
-    threadgroup uint key_tile[6 * 8 * 64];
-    uint acc[16] = {};
+    // 6 KiB; 12 KiB with validation doubling.
+    threadgroup uint key_tile[6 * 8 * 32];
+    uint acc[8] = {};
     for (uint first = begin; first < end; first += DOT_BATCH) {
-        for (uint i = tid; i < 6 * 8 * 64; i += 512) {
-            uint position = first + i / 512;
-            uint limb = (i / 64) % 8, frequency = frequency_tile * 64 + i % 64;
+        for (uint i = tid; i < 6 * 8 * 32; i += 512) {
+            uint position = first + i / 256;
+            uint limb = (i / 32) % 8, frequency = frequency_tile * 32 + i % 32;
             key_tile[i] = position < end
                 ? key[ulong(position) * 4096 + limb * 512 + frequency] : 0;
         }
         metal::threadgroup_barrier(metal::mem_flags::mem_threadgroup);
         if (ring < p.rings) {
-            for (uint f = 0; f < 2; f++) {
+            for (uint f = 0; f < 1; f++) {
                 uint frequency = lane + f * 32;
                 uint source[6] = {};
                 for (uint r = 0; r < DOT_BATCH; r++) if (first + r < end) {
-                    ulong offset = (((ulong(part) * 8 + frequency_tile) * p.reconstruction_positions
-                        + first - begin + r) * p.rings + ring) * 64 + frequency;
+                    uint global_frequency = frequency_tile * 32 + frequency;
+                    ulong offset = (((ulong(part) * 8 + global_frequency / 64) * p.reconstruction_positions
+                        + first - begin + r) * p.rings + ring) * 64 + global_frequency % 64;
                     source[r] = spectra[offset];
                 }
                 for (uint limb = 0; limb < 8; limb++) {
                     ulong sum = 0;
                     for (uint r = 0; r < DOT_BATCH; r++)
-                        sum += ulong(key_tile[(r * 8 + limb) * 64 + frequency]) * source[r];
+                        sum += ulong(key_tile[(r * 8 + limb) * 32 + frequency]) * source[r];
                     uint value = onehot_limb_dot_reduce(sum, prime, MODULUS);
                     uint i = f * 8 + limb;
                     acc[i] = uint(csubp(prime, int(acc[i] + value)));
@@ -118,10 +119,10 @@ kernel void akita_onehot_shared_dot(
         metal::threadgroup_barrier(metal::mem_flags::mem_threadgroup);
     }
     if (ring < p.rings) {
-        for (uint f = 0; f < 2; f++)
+        for (uint f = 0; f < 1; f++)
             for (uint limb = 0; limb < 8; limb++)
                 residues[((ulong(part) * p.rings + ring) * 8 + limb) * 512
-                    + frequency_tile * 64 + f * 32 + lane] = acc[f * 8 + limb];
+                    + frequency_tile * 32 + f * 32 + lane] = acc[f * 8 + limb];
     }
 }
 
