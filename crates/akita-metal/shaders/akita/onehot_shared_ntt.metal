@@ -22,6 +22,11 @@ kernel void akita_onehot_shared_source(
     ulong first = (ulong(block) * p.positions + position) * 32;
     ulong live = metal::min(source.chunks, source.fields / 16);
     uint a[16] = {};
+    // Four SIMD groups own disjoint sets of sixteen bins per lane (8 KiB).
+    // Each lane initializes, updates and reads only its own words, so there
+    // are no cross-lane consumers and no additional barrier is needed.
+    threadgroup uint bins[2048];
+    uint bin_base = ((index / 32) % 4) * 512 + lane;
     NttPrime prime = p.prime;
     prime.p = int(MODULUS);
     if (position < p.positions && first < live) {
@@ -31,22 +36,21 @@ kernel void akita_onehot_shared_source(
             for (uint v = 0; v < 16; v++)
                 a[v] = tables[17936 + kind * 512 + v * 32 + lane];
         } else if (kind != 255) {
+            for (uint v = 0; v < 16; v++) bins[bin_base + v * 32] = 0;
+            // All lanes reach every broadcast. Only live input lanes load a
+            // selector; the uniform loop requests exactly those lanes.
             uint local_digit = 255;
             if (lane < present)
                 local_digit = hot[source.hot_offset + (first + lane) * source.hot_stride];
-            // Ballots group equal selectors without dynamically indexed shared bins.
-            // Every lane visits the same rows, including partial rings with absent lanes.
-            for (uint v = 0; v < 16; v++) {
-                uint mask = uint(metal::simd_ballot(local_digit == v).operator unsigned long());
-                uint sum = 0;
-                while (mask != 0) {
-                    uint row = metal::ctz(mask);
-                    uint root = tables[(v * 32 + row) * 32 + lane];
-                    sum = uint(csubp(prime, int(sum + root)));
-                    mask &= mask - 1;
+            for (uint row = 0; row < present; row++) {
+                uint digit = metal::simd_broadcast(local_digit, row);
+                if (digit != 255) {
+                    uint root = tables[(digit * 32 + row) * 32 + lane];
+                    uint offset = bin_base + digit * 32;
+                    bins[offset] = uint(csubp(prime, int(bins[offset] + root)));
                 }
-                a[v] = sum;
             }
+            for (uint v = 0; v < 16; v++) a[v] = bins[bin_base + v * 32];
             onehot_ntt16(a, prime, tables + 16384, tables + 16392, MODULUS);
             for (uint v = 0; v < 16; v++) {
                 uint rev = ((v & 1) << 3) | ((v & 2) << 1) | ((v & 4) >> 1) | ((v & 8) >> 3);
