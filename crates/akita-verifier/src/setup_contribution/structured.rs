@@ -711,7 +711,7 @@ mod row_folding_tests {
     use super::*;
     use jolt_field::{Fp128, One, Ring, Zero};
     // Preserve the modulus used by these pre-migration test fixtures.
-    type F = Fp128<{ 0u128.wrapping_sub(0xa7f7) }>;
+    type F = Fp128<{ 0u128.wrapping_sub(0xffff_a7f7) }>;
 
     #[test]
     fn small_groups_keep_the_original_row_layout() {

@@ -1,7 +1,7 @@
 use super::*;
 use jolt_field::{Fp128, One, Zero};
 // Preserve the modulus used by these pre-migration test fixtures.
-type F = Fp128<{ 0u128.wrapping_sub(0xa7f7) }>;
+type F = Fp128<{ 0u128.wrapping_sub(0xffff_a7f7) }>;
 #[test]
 fn bounded_sampled_accumulators_match_naive_at_extreme_and_embedded_points() {
     for (dimension, ones, twos) in [(64, 31, 10), (128, 65, 0)] {
