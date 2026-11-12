@@ -199,7 +199,7 @@ pub(super) fn accumulate_equality_weighted_class_values<E: Field, const N: usize
 mod tests {
     use super::super::MAX_TREE_STAGE_Q_DEGREE;
     use super::*;
-    use jolt_field::{FpExt4, Prime128Offset275, Prime32Offset99, Ring};
+    use jolt_field::{FpExt4, Prime128Offset6A23801F, Prime32Offset99, Prime64Offset59, Ring};
 
     fn check_blocked_accumulation<E: Field + Ring + Unreduced>() {
         // Inner tables below, at and above the block-binning threshold for
@@ -276,7 +276,12 @@ mod tests {
 
     #[test]
     fn blocked_accumulation_matches_dense_for_canonical_fallback() {
-        check_blocked_accumulation::<Prime128Offset275>();
+        check_blocked_accumulation::<Prime64Offset59>();
+    }
+
+    #[test]
+    fn blocked_accumulation_matches_dense_with_fp128_delayed_reduction() {
+        check_blocked_accumulation::<Prime128Offset6A23801F>();
     }
 
     #[test]

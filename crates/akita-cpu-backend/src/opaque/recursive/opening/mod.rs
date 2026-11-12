@@ -130,6 +130,9 @@ mod prover;
 mod tables;
 mod term;
 
+#[cfg(test)]
+mod tests;
+
 pub use prover::ExtensionOpeningReductionProver;
 pub use tables::ExtensionOpeningReductionGroup;
 pub use term::ExtensionOpeningReductionTerm;

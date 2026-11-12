@@ -464,6 +464,7 @@ mod tests {
         assert_dense_matches_reference::<Prime32Offset99, FpExt4<Prime32Offset99>, 1024>(64);
         assert_dense_matches_reference::<Prime64Offset59, Ext2<Prime64Offset59>, 128>(64);
         assert_dense_matches_reference::<Prime128Offset6A23801F, Prime128Offset6A23801F, 128>(64);
+        assert_dense_matches_reference::<Prime128Offset6A23801F, Prime128Offset6A23801F, 512>(64);
     }
 
     #[test]
