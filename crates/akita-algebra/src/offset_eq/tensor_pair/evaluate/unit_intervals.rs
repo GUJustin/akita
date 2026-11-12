@@ -262,7 +262,9 @@ pub(super) fn eval_scaled_right<F: Field, const LM: bool, const RM: bool, const 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use jolt_field::{One, Prime128OffsetA7F7 as F};
+    use jolt_field::{Fp128, One};
+    // Preserve the modulus used by these pre-migration test fixtures.
+    type F = Fp128<{ 0u128.wrapping_sub(0xa7f7) }>;
 
     #[test]
     fn suffix_cache_hits_and_misses_respect_the_work_limit() {

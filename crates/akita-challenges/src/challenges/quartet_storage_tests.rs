@@ -1,5 +1,7 @@
 use super::*;
-use jolt_field::Prime128OffsetA7F7 as F;
+use jolt_field::Fp128;
+// Preserve the modulus used by these pre-migration test fixtures.
+type F = Fp128<{ 0u128.wrapping_sub(0xa7f7) }>;
 
 fn compact(blocks: usize, claims: usize) -> Challenges {
     let codes = include_bytes!("../../testdata/checked_hint_codes.bin")

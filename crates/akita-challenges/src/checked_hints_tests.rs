@@ -1,6 +1,8 @@
 use crate::{FoldChallengeDrawDomain, FoldChallengeFamily, FoldDraw, SparseChallengeConfig};
 use akita_error::AkitaError;
-use jolt_field::{Prime128OffsetA7F7 as F, Ring};
+use jolt_field::{Fp128, Ring};
+// Preserve the modulus used by these pre-migration test fixtures.
+type F = Fp128<{ 0u128.wrapping_sub(0xa7f7) }>;
 struct Message(Vec<u8>);
 impl FoldDraw for Message {
     fn draw_message<T>(
