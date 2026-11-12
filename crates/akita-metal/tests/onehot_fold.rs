@@ -5,7 +5,7 @@ use akita_algebra::CyclotomicRing;
 use akita_metal::onehot::{DeviceK16Sources, DeviceK256Sources};
 use akita_metal::onehot_fold::{OneHotFoldChallenge, OneHotFoldShape, OneHotFoldWorkspace};
 use akita_metal::AkitaMetal;
-use jolt_field::{Prime128OffsetA7F7 as F, Ring, Zero};
+use jolt_field::{Prime128Offset6A23801F as F, Ring, Zero};
 
 #[test]
 fn windowed_root_fold_matches_negacyclic_monomials() {

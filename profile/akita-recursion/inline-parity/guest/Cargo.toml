@@ -2,7 +2,7 @@
 name = "akita-inline-parity-guest"
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.95"
+rust-version.workspace = true
 description = "Jolt guest that runs Akita's CRT+NTT paths with the NTT guest inline enabled."
 license = "Apache-2.0 OR MIT"
 publish = false
@@ -17,8 +17,8 @@ akita-algebra = { path = "../../../../crates/akita-algebra", features = [
   "ntt-inline",
 ] }
 # Aliased as `jolt` so `#[jolt::provable]` resolves as in the Jolt examples.
-jolt = { package = "jolt-sdk", git = "https://github.com/a16z/jolt", rev = "550d60770b49d4e154c4f8f32c7810a441a45899", default-features = false }
-jolt-field = { version = "=0.1.0", git = "https://github.com/a16z/jolt", rev = "550d60770b49d4e154c4f8f32c7810a441a45899", default-features = false, features = [
+jolt = { package = "jolt-sdk", git = "https://github.com/a16z/jolt", rev = "df6551add4481d4534ec6682e1e6a3b604cd3113", default-features = false }
+jolt-field = { version = "=0.1.0", git = "https://github.com/a16z/jolt", rev = "df6551add4481d4534ec6682e1e6a3b604cd3113", default-features = false, features = [
   "asm",
   "solinas",
 ] }

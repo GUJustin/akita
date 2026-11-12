@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use akita_error::checked;
 use bytemuck::{Pod, Zeroable};
-use jolt_field::Prime128OffsetA7F7 as F;
+use jolt_field::Prime128Offset6A23801F as F;
 use jolt_metal::runtime::{Batch, Binding, DeviceBuffer, Grid, Pipeline};
 
 use crate::library::Instance;

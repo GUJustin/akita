@@ -15,7 +15,7 @@ use akita_algebra::ntt::I32_LAZY_DOT_BATCH;
 use akita_algebra::tables::Q128_RAW_PRIMES;
 use akita_error::checked;
 use bytemuck::{Pod, Zeroable};
-use jolt_field::Prime128OffsetA7F7 as F;
+use jolt_field::Prime128Offset6A23801F as F;
 use jolt_metal::runtime::{Batch, Binding, DeviceBuffer, Grid};
 
 use crate::library::Instance;

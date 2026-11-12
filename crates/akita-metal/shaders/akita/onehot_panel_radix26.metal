@@ -17,18 +17,17 @@ inline K256Radix26Accumulator k256_radix26_zero() {
 template <uint C, uint MAX_INPUTS = 16>
 inline void k256_radix26_normalize(thread K256Radix26Accumulator& a) {
     constexpr int mask = (1 << 26) - 1;
-    constexpr int correction = int((1ul << 32u) - ulong(C));
+    constexpr int correction_low = int(C & uint(mask));
+    constexpr int correction_high = int(C >> 26u);
     constexpr ulong carry_bound = ulong(MAX_INPUTS) + 1ul;
     static_assert(MAX_INPUTS > 0u && MAX_INPUTS <= 30u, "at most thirty signed inputs");
-    static_assert(carry_bound * ((1ul << 32u) - ulong(C)) < (1ul << 26u),
-        "bounded low-digit correction");
-    static_assert(carry_bound * ((1ul << 26u) + (1ul << 32u) - ulong(C)) < (1ul << 31u),
+    static_assert((carry_bound + 1ul) * ulong(mask) < (1ul << 31u),
         "radix26 intermediates fit i32");
-    // Write H=MAX_INPUTS+1, B=2^26 and c=2^32-C. Carries stay in [-H,H].
-    // This restores d0 to [-H*c,B-1+H*c], d1 to [-64H,B-1+64H],
-    // d2/d3 to [0,B), and d4 to [0,2^24). The next MAX_INPUTS signed
-    // inputs and their carry chain fit i32 by the bounds above.
-    // The correction uses 2^128 = C = 64*B-c modulo the field prime.
+    // Write H=MAX_INPUTS+1 and B=2^26. The first chain has carries in
+    // [-H,H]. Fold 2^128 = C using C's two base-B digits, then carry again:
+    // d0..d3 return to [0,B), and d4 to [-1,2^24]. The low correction is
+    // bounded by (H+1)*(B-1); the other correction adds at most 63*H.
+    // These and the next MAX_INPUTS signed inputs fit i32 for MAX_INPUTS<=30.
     int4 carry = a.d0 >> 26;
     a.d0 &= int4(mask); a.d1 += carry;
     carry = a.d1 >> 26;
@@ -39,8 +38,16 @@ inline void k256_radix26_normalize(thread K256Radix26Accumulator& a) {
     a.d3 &= int4(mask); a.d4 += carry;
     int4 high = a.d4 >> 24;
     a.d4 &= int4((1 << 24) - 1);
-    a.d0 -= high * int4(correction);
-    a.d1 += high * int4(64);
+    a.d0 += high * int4(correction_low);
+    a.d1 += high * int4(correction_high);
+    carry = a.d0 >> 26;
+    a.d0 &= int4(mask); a.d1 += carry;
+    carry = a.d1 >> 26;
+    a.d1 &= int4(mask); a.d2 += carry;
+    carry = a.d2 >> 26;
+    a.d2 &= int4(mask); a.d3 += carry;
+    carry = a.d3 >> 26;
+    a.d3 &= int4(mask); a.d4 += carry;
 }
 
 inline int4 k256_radix26_gather(threadgroup const uint* matrix, uint plane_stride, uint digit, uint4 sources) {

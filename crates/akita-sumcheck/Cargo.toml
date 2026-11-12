@@ -2,7 +2,7 @@
 name = "akita-sumcheck"
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.95"
+rust-version.workspace = true
 license = "Apache-2.0 OR MIT"
 description = "Generic sumcheck machinery for the Akita polynomial commitment scheme"
 repository = "https://github.com/LayerZero-Labs/akita"
@@ -11,11 +11,11 @@ readme = "../../README.md"
 [dependencies]
 akita-error = { version = "0.1.0", path = "../akita-error" }
 akita-algebra = { version = "0.1.0", path = "../akita-algebra" }
-jolt-field = { version = "=0.1.0", git = "https://github.com/a16z/jolt", rev = "550d60770b49d4e154c4f8f32c7810a441a45899", default-features = false, features = [
+jolt-field = { version = "=0.1.0", git = "https://github.com/a16z/jolt", rev = "df6551add4481d4534ec6682e1e6a3b604cd3113", default-features = false, features = [
   "asm",
   "solinas",
 ] }
-jolt-poly = { version = "=0.1.0", git = "https://github.com/a16z/jolt", rev = "550d60770b49d4e154c4f8f32c7810a441a45899", default-features = false }
+jolt-poly = { version = "=0.1.0", git = "https://github.com/a16z/jolt", rev = "df6551add4481d4534ec6682e1e6a3b604cd3113", default-features = false }
 akita-serialization = { version = "0.1.0", path = "../akita-serialization" }
 akita-transcript = { version = "0.1.0", path = "../akita-transcript", default-features = false }
 
@@ -27,3 +27,8 @@ parallel = ["akita-algebra/parallel", "jolt-field/parallel"]
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+akita-transcript = { version = "0.1.0", path = "../akita-transcript", default-features = false, features = [
+  "prover",
+] }

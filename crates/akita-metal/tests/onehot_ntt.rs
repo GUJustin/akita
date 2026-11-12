@@ -6,7 +6,7 @@ use akita_metal::onehot::{DeviceK16Sources, DeviceK256Sources, OneHotCommitShape
 use akita_metal::onehot_ntt::{DeviceOneHotNttKey, OneHotNttWorkspace, SharedKeyNttWorkspace};
 use akita_metal::onehot_panel::{OneHotPanelWorkspace, RawDeviceOneHotPanelKey};
 use akita_metal::{AkitaMetal, AkitaMetalError};
-use jolt_field::{Prime128OffsetA7F7 as F, Ring, Zero};
+use jolt_field::{Prime128Offset6A23801F as F, Ring, Zero};
 use jolt_metal::runtime::{Batch, DeviceBuffer, TimestampSampling};
 
 const COLUMNS: usize = 9;
@@ -22,9 +22,10 @@ fn row_major_commitments_preserve_zeros_prefixes_and_reconstruction_boundaries()
             (64, 1, 1, 256, 2),
             (512, 1, 1, 256, 12),
         ],
+        None,
     );
-    check_shapes::<128>(&metal, &[(64, 4, 1, 256, 2), (1024, 4, 1, 256, 19)]);
-    check_shapes::<256>(&metal, &[(64, 2, 1, 256, 2), (1024, 2, 1, 256, 19)]);
+    check_shapes::<128>(&metal, &[(64, 4, 1, 256, 2), (1024, 4, 1, 256, 19)], None);
+    check_shapes::<256>(&metal, &[(64, 2, 1, 256, 2), (1024, 2, 1, 256, 19)], None);
     // Failure after an earlier chunk may have completed must not publish a
     // partially initialized source. This adds no new proof fixture.
     let failed = DeviceK16Sources::from_row_major_producer(
@@ -61,7 +62,21 @@ fn row_major_commitments_preserve_zeros_prefixes_and_reconstruction_boundaries()
     assert!(failed.is_err());
 }
 
-fn check_shapes<const D: usize>(metal: &AkitaMetal, cases: &[(usize, usize, usize, usize, usize)]) {
+#[test]
+fn panel_commitments_normalize_long_signed_sums() {
+    let metal = AkitaMetal::new().expect("Metal device and shaders");
+    for value in [-F::from_u64(1), F::from_u128((1u128 << 127) - 1)] {
+        check_shapes::<128>(&metal, &[(2048, 4, 1, 256, 2)], Some(value));
+        check_shapes::<256>(&metal, &[(2048, 2, 1, 256, 2)], Some(value));
+        check_shapes::<512>(&metal, &[(2048, 1, 1, 256, 2)], Some(value));
+    }
+}
+
+fn check_shapes<const D: usize>(
+    metal: &AkitaMetal,
+    cases: &[(usize, usize, usize, usize, usize)],
+    dense_key_value: Option<F>,
+) {
     let mut workspace = OneHotNttWorkspace::new(metal);
     let mut shared = SharedKeyNttWorkspace::new(metal);
     for &(positions, rank, digits, k, blocks) in cases {
@@ -74,7 +89,9 @@ fn check_shapes<const D: usize>(metal: &AkitaMetal, cases: &[(usize, usize, usiz
         let key: Vec<F> = (0..rank * shape.active_a_cols * D)
             .map(|i| {
                 state = state.wrapping_mul(0xda942042e4dd58b5).wrapping_add(1);
-                if i % 7 == 0 {
+                if let Some(value) = dense_key_value {
+                    value
+                } else if i % 7 == 0 {
                     -F::from_u64(1)
                 } else {
                     F::from_u128(state)
@@ -89,7 +106,8 @@ fn check_shapes<const D: usize>(metal: &AkitaMetal, cases: &[(usize, usize, usiz
         for row in 0..prefix {
             // The larger case is sparse so the independent ring oracle stays
             // cheap while crossing both 252-position and block boundaries.
-            if positions == 4
+            if dense_key_value.is_some()
+                || positions == 4
                 || (k == 256 && row < 64)
                 || [
                     0,

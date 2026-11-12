@@ -7,7 +7,7 @@ use akita_algebra::ntt::{NttTwiddles, I32_LAZY_DOT_BATCH};
 use akita_algebra::tables::Q128_RAW_PRIMES;
 use akita_algebra::{NttKernelPlan, NttPrime};
 use akita_error::checked;
-use jolt_field::Prime128OffsetA7F7;
+use jolt_field::Prime128Offset6A23801F;
 use jolt_metal::runtime::{Batch, Binding, DeviceBuffer, Grid};
 
 use super::DevicePrime;
@@ -41,7 +41,7 @@ impl DeviceOneHotNttKey {
     )]
     pub fn new(
         metal: &AkitaMetal,
-        coefficients: &[Prime128OffsetA7F7],
+        coefficients: &[Prime128Offset6A23801F],
     ) -> Result<Self, AkitaMetalError> {
         if !coefficients.len().is_multiple_of(D) {
             return Err(AkitaMetalError::Shape(

@@ -2,19 +2,23 @@
 name = "akita-transcript"
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.95"
+rust-version.workspace = true
 license = "Apache-2.0 OR MIT"
 description = "Fiat-Shamir transcripts for the Akita polynomial commitment scheme"
 repository = "https://github.com/LayerZero-Labs/akita"
 readme = "../../README.md"
 
+# The self dev-dependency enables prover features for tests only.
+[package.metadata.cargo-machete]
+ignored = ["akita-transcript"]
+
 [dependencies]
 akita-error = { version = "0.1.0", path = "../akita-error" }
-jolt-field = { version = "=0.1.0", git = "https://github.com/a16z/jolt", rev = "550d60770b49d4e154c4f8f32c7810a441a45899", default-features = false, features = [
+jolt-field = { version = "=0.1.0", git = "https://github.com/a16z/jolt", rev = "df6551add4481d4534ec6682e1e6a3b604cd3113", default-features = false, features = [
   "asm",
   "solinas",
 ] }
-jolt-transcript = { version = "=0.1.0", git = "https://github.com/a16z/jolt", rev = "550d60770b49d4e154c4f8f32c7810a441a45899", default-features = false, features = [
+jolt-transcript = { version = "=0.1.0", git = "https://github.com/a16z/jolt", rev = "df6551add4481d4534ec6682e1e6a3b604cd3113", default-features = false, features = [
   "solinas",
 ] }
 sha3 = "0.12.0"
@@ -32,7 +36,16 @@ keccak256-digests = ["jolt-transcript/keccak256-digests"]
 # The prover's proof-of-work and fold-response searches copy the public sponge
 # state, which spongefish 0.8.0 exposes only under `yolocrypto`. Verifier
 # builds leave this feature off.
-prover = ["jolt-transcript/prover-grinding", "spongefish/yolocrypto"]
+prover = [
+  "jolt-transcript/prover-grinding",
+  "jolt-transcript/prover-entropy",
+  "spongefish/yolocrypto",
+]
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+akita-transcript = { path = ".", default-features = false, features = [
+  "prover",
+] }
