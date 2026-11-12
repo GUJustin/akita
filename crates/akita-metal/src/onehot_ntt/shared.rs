@@ -8,13 +8,14 @@ use super::{
     I32_LAZY_DOT_BATCH, MAX_BATCH_PARTS, Q128_RAW_PRIMES,
 };
 use crate::library::Instance;
-use crate::onehot::{to_u32, DeviceK16Sources, OneHotCommitShape};
+use crate::onehot::{to_u32, OneHotCommitShape, OneHotSources};
 use crate::{AkitaMetal, AkitaMetalError};
 use akita_error::checked;
 use jolt_metal::runtime::{Batch, BatchTimings, Binding, DeviceBuffer, Grid, TimestampSampling};
 use jolt_metal::MetalError;
 
 const SOURCE: &str = "akita_onehot_shared_source_fp128";
+const SOURCE_NATIVE: &str = "akita_onehot_shared_native_source_fp128";
 const DOT: &str = "akita_onehot_shared_dot_fp128";
 const INVERSE: &str = "akita_onehot_shared_inverse_fp128";
 const WORKSPACE_BYTES: usize = 256 << 20;
@@ -32,8 +33,13 @@ pub(super) fn instances() -> Vec<Instance> {
             [
                 Instance {
                     template: "akita_onehot_shared_source",
-                    args: format!("{prime}u"),
+                    args: format!("{prime}u, false"),
                     host_name: SOURCE.into(),
+                },
+                Instance {
+                    template: "akita_onehot_shared_source",
+                    args: format!("{prime}u, true"),
+                    host_name: SOURCE_NATIVE.into(),
                 },
                 Instance {
                     template: "akita_onehot_shared_dot",
@@ -87,14 +93,20 @@ impl<'a> SharedKeyNttWorkspace<'a> {
         clippy::arithmetic_side_effects,
         reason = "checked geometry and allocation extents bound dispatch products and batch differences"
     )]
-    pub fn try_commit(
+    pub fn try_commit<'s>(
         &mut self,
         matrix: &DeviceOneHotNttKey,
-        sources: &DeviceK16Sources,
+        sources: impl Into<OneHotSources<'s>>,
         shape: OneHotCommitShape,
         sampling: Option<TimestampSampling>,
     ) -> Result<Option<(&mut DeviceBuffer<F>, BatchTimings)>, AkitaMetalError> {
-        let layout = CommitLayout::new(matrix, sources, shape)?;
+        let sources = sources.into();
+        let (layouts, source_name) = match sources {
+            OneHotSources::K16(s) => (&s.sources, SOURCE),
+            OneHotSources::NativeK16(s) => (&s.sources, SOURCE_NATIVE),
+            OneHotSources::K256(_) => return Ok(None),
+        };
+        let layout = CommitLayout::new(matrix, layouts, shape)?;
         if layout.geometry.rows != 1 || layout.geometry.digits != 1 {
             return Ok(None);
         }
@@ -103,7 +115,7 @@ impl<'a> SharedKeyNttWorkspace<'a> {
                 "shared key tile requires six positions".into(),
             ));
         }
-        let source = self.metal.pipeline(SOURCE)?;
+        let source = self.metal.pipeline(source_name)?;
         let dot = self.metal.pipeline(DOT)?;
         let inverse = self.metal.pipeline(INVERSE)?;
         let combine = self.metal.pipeline(COMBINE)?;
@@ -258,8 +270,8 @@ impl<'a> SharedKeyNttWorkspace<'a> {
                 batch.dispatch_unchecked(
                     source,
                     &[
-                        Binding::buffer(&sources.hot),
-                        Binding::buffer(&sources.ring_kinds),
+                        sources.binding(),
+                        sources.metadata(),
                         Binding::buffer(&matrix.tables),
                         Binding::buffer(&layouts),
                         Binding::buffer(&source_map),

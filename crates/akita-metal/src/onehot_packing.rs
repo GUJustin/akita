@@ -24,11 +24,13 @@ const COMBINE: &str = "akita_onehot_packing_combine_fp128";
 const BIN_WEIGHTS: &str = "akita_onehot_packing_weights_fp128";
 const BIN_GATHER: &str = "akita_onehot_packing_bins_fp128";
 const BIN_COMBINE: &str = "akita_onehot_packing_bins_combine_fp128";
+const GATHER_NATIVE: &str = "akita_onehot_packing_native_gather_fp128";
+const BIN_GATHER_NATIVE: &str = "akita_onehot_packing_native_bins_fp128";
 const BIN_SUBRING: usize = 128;
 const BIN_STRIDE: usize = 4;
 
-pub(crate) fn instances() -> [Instance; 7] {
-    [
+pub(crate) fn instances() -> Vec<Instance> {
+    let mut instances: Vec<_> = [
         ("akita_k256_packing_partials", BUCKETS),
         ("akita_k256_packing_reduce", REDUCE),
         ("akita_onehot_packing_gather", GATHER),
@@ -37,11 +39,28 @@ pub(crate) fn instances() -> [Instance; 7] {
         ("akita_onehot_packing_bins", BIN_GATHER),
         ("akita_onehot_packing_bins_combine", BIN_COMBINE),
     ]
+    .into_iter()
     .map(|(template, host)| Instance {
         template,
-        args: format!("{}u", F::C),
+        args: if matches!(host, GATHER | BIN_GATHER) {
+            format!("{}u, false", F::C)
+        } else {
+            format!("{}u", F::C)
+        },
         host_name: host.into(),
     })
+    .collect();
+    for (template, host) in [
+        ("akita_onehot_packing_gather", GATHER_NATIVE),
+        ("akita_onehot_packing_bins", BIN_GATHER_NATIVE),
+    ] {
+        instances.push(Instance {
+            template,
+            args: format!("{}u, true", F::C),
+            host_name: host.into(),
+        });
+    }
+    instances
 }
 
 /// Output order is column / block / subring coefficient. The caller owns the
@@ -375,7 +394,7 @@ impl<'a> OneHotPackingWorkspace<'a> {
                     batch.dispatch_unchecked(
                         self.metal.pipeline(BUCKETS)?,
                         &[
-                            Binding::buffer(sources.hot()),
+                            sources.binding(),
                             Binding::buffer(weights),
                             Binding::buffer(&self.partials),
                             Binding::buffer(masks),
@@ -399,6 +418,15 @@ impl<'a> OneHotPackingWorkspace<'a> {
                 Some(combined) => (BIN_GATHER, BIN_COMBINE, combined),
                 None => (GATHER, COMBINE, &self.positions),
             };
+            let gather = if matches!(sources, OneHotSources::NativeK16(_)) {
+                if self.combined.is_some() {
+                    BIN_GATHER_NATIVE
+                } else {
+                    GATHER_NATIVE
+                }
+            } else {
+                gather
+            };
             // SAFETY: shared checked row-major window bounds guard every load.
             // Each gather fully writes its disjoint coefficient or four-bin
             // tile; the following combine reads only that complete footprint.
@@ -407,10 +435,11 @@ impl<'a> OneHotPackingWorkspace<'a> {
                 batch.dispatch_unchecked(
                     self.metal.pipeline(gather)?,
                     &[
-                        Binding::buffer(sources.hot()),
+                        sources.binding(),
                         Binding::buffer(weights),
                         Binding::buffer(&self.partials),
                         Binding::value(params),
+                        sources.metadata(),
                     ],
                     Grid::linear(self.gather_len, THREADS),
                 )?;

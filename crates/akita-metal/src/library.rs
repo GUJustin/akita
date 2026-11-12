@@ -29,6 +29,10 @@ impl AkitaMetal {
             });
         for (name, source) in [
             (
+                "akita/onehot_native.h",
+                include_str!("../shaders/akita/onehot_native.h"),
+            ),
+            (
                 "akita/onehot_panel_radix26.metal",
                 include_str!("../shaders/akita/onehot_panel_radix26.metal"),
             ),
@@ -53,14 +57,24 @@ impl AkitaMetal {
         ] {
             spec = spec.source(name, source);
         }
-        spec = spec
-            .kernel(crate::onehot_fold::FOLD)
-            .kernel(crate::onehot_fold::FOLD_K256);
+        spec = spec.kernel(crate::onehot_fold::FOLD_K256);
         let mut instantiations = String::new();
         for instance in crate::onehot_ntt::instances()
             .into_iter()
             .chain(crate::onehot_packing::instances())
             .chain(crate::onehot_panel::instances())
+            .chain([false, true].map(|native| {
+                Instance {
+                    template: "akita_k16_sparse_fold",
+                    args: native.to_string(),
+                    host_name: if native {
+                        crate::onehot_fold::FOLD_NATIVE
+                    } else {
+                        crate::onehot_fold::FOLD
+                    }
+                    .into(),
+                }
+            }))
         {
             let _ = writeln!(instantiations,
                 "template [[host_name(\"{host}\")]] [[kernel]] decltype(akita::{template}<{args}>) akita::{template}<{args}>;",

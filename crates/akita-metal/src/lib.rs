@@ -13,6 +13,7 @@ mod library;
 pub mod onehot;
 pub mod onehot_fold;
 mod onehot_k256;
+pub mod onehot_native;
 pub mod onehot_ntt;
 pub mod onehot_packing;
 pub mod onehot_panel;

@@ -18,6 +18,7 @@ pub struct OneHotFoldChallenge<'a> {
 }
 
 pub(crate) const FOLD: &str = "akita_k16_sparse_fold";
+pub(crate) const FOLD_NATIVE: &str = "akita_k16_native_sparse_fold";
 pub(crate) const FOLD_K256: &str = "akita_k256_sparse_fold";
 const THREADS: usize = 256;
 
@@ -233,7 +234,14 @@ impl<'a> OneHotFoldWorkspace<'a> {
             .ok_or_else(|| AkitaMetalError::Shape("fold grid size overflows".into()))?;
         let device_ranges = DeviceBuffer::from_slice(self.metal.device(), &ranges)?;
         let (pipeline, zero_masks) = match sources.one_hot_k() {
-            16 => (FOLD, None),
+            16 => (
+                if matches!(sources, OneHotSources::NativeK16(_)) {
+                    FOLD_NATIVE
+                } else {
+                    FOLD
+                },
+                None,
+            ),
             256 => (
                 FOLD_K256,
                 Some(sources.zero_masks().ok_or_else(|| {
@@ -243,7 +251,7 @@ impl<'a> OneHotFoldWorkspace<'a> {
             _ => return Err(AkitaMetalError::Shape("unsupported fold source K".into())),
         };
         let mut bindings = vec![
-            Binding::buffer(sources.hot()),
+            sources.binding(),
             Binding::buffer(&self.terms),
             Binding::buffer(&self.output),
             Binding::value(&params),
@@ -252,6 +260,8 @@ impl<'a> OneHotFoldWorkspace<'a> {
         ];
         if let Some(masks) = zero_masks {
             bindings.push(Binding::buffer(masks));
+        } else {
+            bindings.push(sources.metadata());
         }
         let mut batch = Batch::new(self.metal.device())?;
         // SAFETY: each group owns one position/chunk pair and writes exactly

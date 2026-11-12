@@ -19,7 +19,7 @@ use jolt_field::Prime128Offset6A23801F as F;
 use jolt_metal::runtime::{Batch, Binding, DeviceBuffer, Grid};
 
 use crate::library::Instance;
-use crate::onehot::{to_u32, to_u64, DeviceK16Sources, Geometry, OneHotCommitShape};
+use crate::onehot::{to_u32, to_u64, DeviceK16Sources, Geometry, OneHotCommitShape, SourceLayout};
 use crate::{AkitaMetal, AkitaMetalError};
 use akita_algebra::NttPrime;
 use key::D;
@@ -147,7 +147,7 @@ impl<'a> OneHotNttWorkspace<'a> {
             rings,
             len,
             chunks,
-        } = CommitLayout::new(matrix, sources, shape)?;
+        } = CommitLayout::new(matrix, &sources.sources, shape)?;
         let parts = checked::div_ceil(TARGET_GROUPS, rings)
             .unwrap_or(1)
             .clamp(1, MAX_BATCH_PARTS)
@@ -287,7 +287,7 @@ struct CommitLayout {
 impl CommitLayout {
     fn new(
         matrix: &DeviceOneHotNttKey,
-        sources: &DeviceK16Sources,
+        sources: &[SourceLayout],
         shape: OneHotCommitShape,
     ) -> Result<Self, AkitaMetalError> {
         let geometry = Geometry::new(shape)?;
@@ -299,10 +299,10 @@ impl CommitLayout {
                 matrix.coefficient_count
             )));
         }
-        let mut layouts = Vec::with_capacity(sources.sources.len());
-        let mut counts = Vec::with_capacity(sources.sources.len());
+        let mut layouts = Vec::with_capacity(sources.len());
+        let mut counts = Vec::with_capacity(sources.len());
         let mut rings = 0usize;
-        for source in &sources.sources {
+        for source in sources {
             let count = checked::product([geometry.blocks::<D>(source)?, geometry.rows])
                 .ok_or_else(|| {
                     AkitaMetalError::Shape("source output size overflows usize".into())

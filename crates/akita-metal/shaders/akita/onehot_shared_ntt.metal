@@ -1,10 +1,10 @@
 namespace akita {
 // Canonical uint spectra, not the balanced-byte representation used by TensorOps.
 // A SIMD group owns one source ring/position and stores consecutive frequencies.
-template <uint MODULUS>
+template <uint MODULUS, bool NATIVE>
 kernel void akita_onehot_shared_source(
-    device const uchar* hot [[buffer(0)]],
-    device const uchar* kinds [[buffer(1)]],
+    device const typename OneHotStorage<NATIVE>::Row* hot [[buffer(0)]],
+    device const typename OneHotStorage<NATIVE>::Metadata* kinds [[buffer(1)]],
     device const uint* tables [[buffer(2)]],
     device const OneHotLimbSource* sources [[buffer(3)]],
     device const uint* source_for_ring [[buffer(4)]],
@@ -31,14 +31,28 @@ kernel void akita_onehot_shared_source(
     prime.p = int(MODULUS);
     if (position < p.positions && first < live) {
         uint present = uint(metal::min(32ul, live - first));
-        uint kind = kinds[source.hot_offset + (first / 32) * source.hot_stride];
+        uint local_digit = 255;
+        uint kind;
+        if constexpr (NATIVE) {
+            if (lane < present)
+                local_digit = OneHotStorage<NATIVE>::digit(hot, kinds, first + lane,
+                                                          source.hot_offset, source.hot_stride);
+            uint minimum = metal::simd_min(local_digit);
+            uint maximum = metal::simd_max(local_digit);
+            kind = minimum == 255 ? 255 :
+                (present == 32 && minimum == maximum ? minimum : 254);
+        } else {
+            kind = kinds[source.hot_offset + (first / 32) * source.hot_stride];
+        }
         if (kind < 16) {
             for (uint v = 0; v < 16; v++)
                 a[v] = tables[17936 + kind * 512 + v * 32 + lane];
         } else if (kind != 255) {
-            uint local_digit = 255;
-            if (lane < present)
-                local_digit = hot[source.hot_offset + (first + lane) * source.hot_stride];
+            if constexpr (!NATIVE) {
+                if (lane < present)
+                    local_digit = OneHotStorage<NATIVE>::digit(hot, kinds, first + lane,
+                                                              source.hot_offset, source.hot_stride);
+            }
             uint mask = uint(metal::simd_ballot(local_digit != 255).operator unsigned long());
             // Direct evaluation avoids the NTT for sparse nonempty blocks.
             // The final table stores all 1024 powers of the odd-root generator.

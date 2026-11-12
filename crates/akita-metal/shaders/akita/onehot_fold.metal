@@ -7,14 +7,15 @@ struct OneHotFoldParams {
 };
 struct OneHotFoldTerm { ushort position; short coefficient; };
 
-[[host_name("akita_k16_sparse_fold")]]
+template <bool NATIVE>
 kernel void akita_k16_sparse_fold(
-    device const uchar* hot_rows [[buffer(0)]],
+    device const typename OneHotStorage<NATIVE>::Row* hot_rows [[buffer(0)]],
     device const OneHotFoldTerm* terms [[buffer(1)]],
     device int* output [[buffer(2)]],
     constant OneHotFoldParams& p [[buffer(3)]],
     device const uint2* ranges [[buffer(4)]],
     device const uint* offsets [[buffer(5)]],
+    device const typename OneHotStorage<NATIVE>::Metadata* descriptors [[buffer(6)]],
     uint tid [[thread_index_in_threadgroup]],
     uint group [[threadgroup_position_in_grid]]) {
     threadgroup metal::atomic_int partials[8 * 512];
@@ -29,7 +30,7 @@ kernel void akita_k16_sparse_fold(
         uint block = range.x + ring / p.columns;
         uint column = ring % p.columns;
         ulong row = 32ul * (ulong(block - p.first_block) * p.positions + position) + lane;
-        uint hot = row < p.prefix_rows ? hot_rows[row * p.columns + column] : 255u;
+        uint hot = row < p.prefix_rows ? OneHotStorage<NATIVE>::digit(hot_rows, descriptors, row, column, p.columns) : 255u;
         if (hot == 255u) continue;
         uint challenge = column * p.blocks_per_column + block;
         uint exponent = 16u * lane + hot;

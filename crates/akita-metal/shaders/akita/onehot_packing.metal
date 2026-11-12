@@ -8,12 +8,13 @@ struct OneHotPackingParams {
     uint ring_dimension, padding;
 };
 
-template <uint C>
+template <uint C, bool NATIVE>
 kernel void akita_onehot_packing_gather(
-    device const uchar* hot [[buffer(0)]],
+    device const typename OneHotStorage<NATIVE>::Row* hot [[buffer(0)]],
     device const jolt::Fp128<C>* weights [[buffer(1)]],
     device jolt::Fp128<C>* partials [[buffer(2)]],
     constant OneHotPackingParams& p [[buffer(3)]],
+    device const typename OneHotStorage<NATIVE>::Metadata* descriptors [[buffer(4)]],
     uint index [[thread_position_in_grid]]) {
     using F = jolt::Fp128<C>;
     uint coefficient = index % 512;
@@ -28,7 +29,7 @@ kernel void akita_onehot_packing_gather(
         ulong ring = ulong(p.local_block) * p.positions + position;
         ulong row = ring * 32 + row_offset;
         if (ring >= p.logical_rings || row >= p.prefix_rows) break;
-        if (uint(hot[row * p.columns + column]) == digit)
+        if (OneHotStorage<NATIVE>::digit(hot, descriptors, row, column, p.columns) == digit)
             sum = sum + weights[position];
     }
     // Complete write, including zero/omitted source suffixes.
@@ -71,12 +72,13 @@ kernel void akita_onehot_packing_weights(
     if (position < shape.x) combined[index] = positions[position] * packing[low];
 }
 
-template <uint C>
+template <uint C, bool NATIVE>
 kernel void akita_onehot_packing_bins(
-    device const uchar* hot [[buffer(0)]],
+    device const typename OneHotStorage<NATIVE>::Row* hot [[buffer(0)]],
     device const jolt::Fp128<C>* combined [[buffer(1)]],
     device jolt::Fp128<C>* partials [[buffer(2)]],
     constant OneHotPackingParams& p [[buffer(3)]],
+    device const typename OneHotStorage<NATIVE>::Metadata* descriptors [[buffer(4)]],
     uint index [[thread_position_in_grid]]) {
     using F = jolt::Fp128<C>;
     uint row_offset = index % 32;
@@ -89,7 +91,7 @@ kernel void akita_onehot_packing_bins(
         ulong ring = ulong(p.local_block) * p.positions + position;
         ulong row = ring * 32 + row_offset;
         if (ring >= p.logical_rings || row >= p.prefix_rows) break;
-        uint digit = hot[row * p.columns + column];
+        uint digit = OneHotStorage<NATIVE>::digit(hot, descriptors, row, column, p.columns);
         if (digit < 16) {
             uint bin = digit >> 2;
             bins[bin] = bins[bin] + combined[ulong(position) * 4 + (digit & 3)];
