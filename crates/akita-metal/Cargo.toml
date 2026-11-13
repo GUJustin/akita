@@ -30,6 +30,7 @@ tracing = "0.1"
 workspace = true
 
 [dev-dependencies]
+akita-challenges = { version = "0.1.0", path = "../akita-challenges" }
 akita-cpu-backend = { version = "0.1.0", path = "../akita-cpu-backend", default-features = false, features = [
   "transcript-keccak",
 ] }

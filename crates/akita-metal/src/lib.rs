@@ -9,6 +9,7 @@
 )]
 
 pub mod dense;
+pub mod dense_fold;
 mod error;
 mod library;
 pub mod onehot;

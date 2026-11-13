@@ -61,6 +61,13 @@ impl AkitaMetal {
         ] {
             spec = spec.source(name, source);
         }
+        spec = spec.source(
+            "akita/dense_fold.metal",
+            include_str!("../shaders/akita/dense_fold.metal"),
+        );
+        for name in crate::dense_fold::PIPELINES {
+            spec = spec.kernel(name);
+        }
         spec = spec.kernel(crate::onehot_fold::FOLD_K256);
         for name in crate::dense::PIPELINES {
             spec = spec.kernel(name);
