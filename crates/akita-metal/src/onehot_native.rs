@@ -4,8 +4,6 @@ use std::mem::MaybeUninit;
 
 use akita_error::checked;
 use jolt_metal::runtime::DeviceBuffer;
-#[cfg(feature = "parallel")]
-use rayon::prelude::*;
 
 use crate::onehot::SourceLayout;
 use crate::{AkitaMetal, AkitaMetalError};
@@ -55,8 +53,9 @@ pub struct DeviceNativeK16Sources {
 }
 
 impl DeviceNativeK16Sources {
-    /// Fills explicit packed words using bounded, initialized worker scratch.
-    /// All successful workers join before publishing the device allocation.
+    /// Fills explicit packed words on the caller using bounded, initialized scratch.
+    /// A pipelined source producer can run while the GPU consumes its previous
+    /// window without waiting for unrelated work in the global Rayon pool.
     pub fn from_row_major_producer(
         metal: &AkitaMetal,
         columns: &[NativeK16Column],
@@ -107,22 +106,13 @@ impl DeviceNativeK16Sources {
                 }
                 Ok::<_, AkitaMetalError>(())
             };
-        #[cfg(feature = "parallel")]
-        destination
-            .par_chunks_mut(ROWS_PER_TASK)
-            .enumerate()
-            .try_for_each_init(|| vec![[0; 4]; ROWS_PER_TASK], produce)?;
-        #[cfg(not(feature = "parallel"))]
-        {
-            let mut scratch = vec![[0; 4]; ROWS_PER_TASK];
-            for task in destination.chunks_mut(ROWS_PER_TASK).enumerate() {
-                produce(&mut scratch, task)?;
-            }
+        let mut scratch = vec![[0; 4]; ROWS_PER_TASK];
+        for task in destination.chunks_mut(ROWS_PER_TASK).enumerate() {
+            produce(&mut scratch, task)?;
         }
-        // SAFETY: disjoint chunks cover every row. Each successful task writes
-        // all four words from initialized scratch (or the empty dummy above); workers
-        // have joined, and an
-        // error returns before this point. No GPU work has been submitted.
+        // SAFETY: the completed loop covers every row and writes all four words
+        // from initialized scratch (or the empty dummy above). An error returns
+        // before this point. No GPU work has been submitted.
         let rows = unsafe { rows.assume_init()? };
         let descriptors = DeviceBuffer::from_slice(
             metal.device(),
