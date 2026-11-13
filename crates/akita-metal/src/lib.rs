@@ -1,4 +1,4 @@
-//! Prover-only compact one-hot trace kernels, using the shared `jolt-metal`
+//! Prover-only dense and compact one-hot kernels, using the shared `jolt-metal`
 //! runtime and field arithmetic. Unsupported shapes fail before dispatch.
 
 #![deny(
@@ -8,6 +8,7 @@
     clippy::unreachable
 )]
 
+pub mod dense;
 mod error;
 mod library;
 pub mod onehot;

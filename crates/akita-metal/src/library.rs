@@ -39,6 +39,10 @@ impl AkitaMetal {
             ("akita/mont.h", include_str!("../shaders/akita/mont.h")),
             ("akita/ntt.h", include_str!("../shaders/akita/ntt.h")),
             (
+                "akita/dense.metal",
+                include_str!("../shaders/akita/dense.metal"),
+            ),
+            (
                 "akita/onehot_ntt.metal",
                 include_str!("../shaders/akita/onehot_ntt.metal"),
             ),
@@ -58,6 +62,9 @@ impl AkitaMetal {
             spec = spec.source(name, source);
         }
         spec = spec.kernel(crate::onehot_fold::FOLD_K256);
+        for name in crate::dense::PIPELINES {
+            spec = spec.kernel(name);
+        }
         let mut instantiations = String::new();
         for instance in crate::onehot_ntt::instances()
             .into_iter()
