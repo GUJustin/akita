@@ -23,12 +23,8 @@ kernel void akita_onehot_shared_source(
     ulong live = metal::min(source.chunks, source.fields / 16);
     uint a[16] = {};
     // Four SIMD groups own disjoint 512-word output transposes (8 KiB).
-    // The two-lane mixed path uses a separate 256-word histogram per SIMD
-    // group (4 KiB): each lane owns eight bins at one root class. Histogram
-    // words have no cross-lane consumers. A SIMD barrier publishes the full
-    // transpose before the final coalesced reads.
+    // A SIMD barrier publishes each transpose before its coalesced reads.
     threadgroup uint bins[2048];
-    threadgroup uint histogram[1024];
     uint bin_base = ((index / 32) % 4) * 512 + lane;
     NttPrime prime = p.prime;
     prime.p = int(MODULUS);
@@ -72,10 +68,9 @@ kernel void akita_onehot_shared_source(
                     mask &= mask - 1;
                 }
             } else {
-                // Split bins by parity between adjacent lanes. Reuse the four
-                // selector bitplanes across sixteen root classes per lane,
-                // then the other sixteen. Register butterflies handle the
-                // first three NTT stages; the final stage crosses each pair.
+                // Adjacent lanes split bins by parity. Four byte masks select
+                // precomputed root sums for each bin; the butterfly therefore
+                // starts with the same canonical residues as direct gathering.
                 uint low_bin = lane & 1u;
                 uint support = mask;
                 uint plane0 = uint(metal::simd_ballot((local_digit & 1u) != 0).operator unsigned long());
@@ -83,30 +78,65 @@ kernel void akita_onehot_shared_source(
                 uint plane1 = uint(metal::simd_ballot((local_digit & 2u) != 0).operator unsigned long());
                 uint plane2 = uint(metal::simd_ballot((local_digit & 4u) != 0).operator unsigned long());
                 uint plane3 = uint(metal::simd_ballot((local_digit & 8u) != 0).operator unsigned long());
-                uint histogram_base = ((index / 32) % 4) * 256 + lane;
                 for (uint pair = 0; pair < 2; pair++) {
                     uint root_class = pair * 16 + lane / 2;
-                    for (uint v = 0; v < 8; v++) histogram[histogram_base + v * 32] = 0;
-                    uint remaining = support;
-                    while (remaining != 0) {
-                        uint row = metal::ctz(remaining);
-                        uint digit = low_bin;
-                        digit |= ((plane1 >> row) & 1u) << 1;
-                        digit |= ((plane2 >> row) & 1u) << 2;
-                        digit |= ((plane3 >> row) & 1u) << 3;
-                        uint offset = histogram_base + (digit / 2) * 32;
-                        uint root = tables[(digit * 32 + row) * 32 + root_class];
-                        histogram[offset] = uint(csubp(prime, int(histogram[offset] + root)));
-                        remaining &= remaining - 1;
+                    uint a0=0, a1=0, a2=0, a3=0, a4=0, a5=0, a6=0, a7=0;
+                    {
+                        uint remaining = support & ~plane1 & ~plane2 & ~plane3;
+                        a0 = uint(csubp(prime, int(a0 + tables[27152 + (((low_bin + 0u) * 4 + 0) * 256 + ((remaining >> 0) & 255u)) * 32 + root_class])));
+                        a0 = uint(csubp(prime, int(a0 + tables[27152 + (((low_bin + 0u) * 4 + 1) * 256 + ((remaining >> 8) & 255u)) * 32 + root_class])));
+                        a0 = uint(csubp(prime, int(a0 + tables[27152 + (((low_bin + 0u) * 4 + 2) * 256 + ((remaining >> 16) & 255u)) * 32 + root_class])));
+                        a0 = uint(csubp(prime, int(a0 + tables[27152 + (((low_bin + 0u) * 4 + 3) * 256 + ((remaining >> 24) & 255u)) * 32 + root_class])));
                     }
-                    uint a0 = histogram[histogram_base + 0];
-                    uint a1 = histogram[histogram_base + 32];
-                    uint a2 = histogram[histogram_base + 64];
-                    uint a3 = histogram[histogram_base + 96];
-                    uint a4 = histogram[histogram_base + 128];
-                    uint a5 = histogram[histogram_base + 160];
-                    uint a6 = histogram[histogram_base + 192];
-                    uint a7 = histogram[histogram_base + 224];
+                    {
+                        uint remaining = support & plane1 & ~plane2 & ~plane3;
+                        a1 = uint(csubp(prime, int(a1 + tables[27152 + (((low_bin + 2u) * 4 + 0) * 256 + ((remaining >> 0) & 255u)) * 32 + root_class])));
+                        a1 = uint(csubp(prime, int(a1 + tables[27152 + (((low_bin + 2u) * 4 + 1) * 256 + ((remaining >> 8) & 255u)) * 32 + root_class])));
+                        a1 = uint(csubp(prime, int(a1 + tables[27152 + (((low_bin + 2u) * 4 + 2) * 256 + ((remaining >> 16) & 255u)) * 32 + root_class])));
+                        a1 = uint(csubp(prime, int(a1 + tables[27152 + (((low_bin + 2u) * 4 + 3) * 256 + ((remaining >> 24) & 255u)) * 32 + root_class])));
+                    }
+                    {
+                        uint remaining = support & ~plane1 & plane2 & ~plane3;
+                        a2 = uint(csubp(prime, int(a2 + tables[27152 + (((low_bin + 4u) * 4 + 0) * 256 + ((remaining >> 0) & 255u)) * 32 + root_class])));
+                        a2 = uint(csubp(prime, int(a2 + tables[27152 + (((low_bin + 4u) * 4 + 1) * 256 + ((remaining >> 8) & 255u)) * 32 + root_class])));
+                        a2 = uint(csubp(prime, int(a2 + tables[27152 + (((low_bin + 4u) * 4 + 2) * 256 + ((remaining >> 16) & 255u)) * 32 + root_class])));
+                        a2 = uint(csubp(prime, int(a2 + tables[27152 + (((low_bin + 4u) * 4 + 3) * 256 + ((remaining >> 24) & 255u)) * 32 + root_class])));
+                    }
+                    {
+                        uint remaining = support & plane1 & plane2 & ~plane3;
+                        a3 = uint(csubp(prime, int(a3 + tables[27152 + (((low_bin + 6u) * 4 + 0) * 256 + ((remaining >> 0) & 255u)) * 32 + root_class])));
+                        a3 = uint(csubp(prime, int(a3 + tables[27152 + (((low_bin + 6u) * 4 + 1) * 256 + ((remaining >> 8) & 255u)) * 32 + root_class])));
+                        a3 = uint(csubp(prime, int(a3 + tables[27152 + (((low_bin + 6u) * 4 + 2) * 256 + ((remaining >> 16) & 255u)) * 32 + root_class])));
+                        a3 = uint(csubp(prime, int(a3 + tables[27152 + (((low_bin + 6u) * 4 + 3) * 256 + ((remaining >> 24) & 255u)) * 32 + root_class])));
+                    }
+                    {
+                        uint remaining = support & ~plane1 & ~plane2 & plane3;
+                        a4 = uint(csubp(prime, int(a4 + tables[27152 + (((low_bin + 8u) * 4 + 0) * 256 + ((remaining >> 0) & 255u)) * 32 + root_class])));
+                        a4 = uint(csubp(prime, int(a4 + tables[27152 + (((low_bin + 8u) * 4 + 1) * 256 + ((remaining >> 8) & 255u)) * 32 + root_class])));
+                        a4 = uint(csubp(prime, int(a4 + tables[27152 + (((low_bin + 8u) * 4 + 2) * 256 + ((remaining >> 16) & 255u)) * 32 + root_class])));
+                        a4 = uint(csubp(prime, int(a4 + tables[27152 + (((low_bin + 8u) * 4 + 3) * 256 + ((remaining >> 24) & 255u)) * 32 + root_class])));
+                    }
+                    {
+                        uint remaining = support & plane1 & ~plane2 & plane3;
+                        a5 = uint(csubp(prime, int(a5 + tables[27152 + (((low_bin + 10u) * 4 + 0) * 256 + ((remaining >> 0) & 255u)) * 32 + root_class])));
+                        a5 = uint(csubp(prime, int(a5 + tables[27152 + (((low_bin + 10u) * 4 + 1) * 256 + ((remaining >> 8) & 255u)) * 32 + root_class])));
+                        a5 = uint(csubp(prime, int(a5 + tables[27152 + (((low_bin + 10u) * 4 + 2) * 256 + ((remaining >> 16) & 255u)) * 32 + root_class])));
+                        a5 = uint(csubp(prime, int(a5 + tables[27152 + (((low_bin + 10u) * 4 + 3) * 256 + ((remaining >> 24) & 255u)) * 32 + root_class])));
+                    }
+                    {
+                        uint remaining = support & ~plane1 & plane2 & plane3;
+                        a6 = uint(csubp(prime, int(a6 + tables[27152 + (((low_bin + 12u) * 4 + 0) * 256 + ((remaining >> 0) & 255u)) * 32 + root_class])));
+                        a6 = uint(csubp(prime, int(a6 + tables[27152 + (((low_bin + 12u) * 4 + 1) * 256 + ((remaining >> 8) & 255u)) * 32 + root_class])));
+                        a6 = uint(csubp(prime, int(a6 + tables[27152 + (((low_bin + 12u) * 4 + 2) * 256 + ((remaining >> 16) & 255u)) * 32 + root_class])));
+                        a6 = uint(csubp(prime, int(a6 + tables[27152 + (((low_bin + 12u) * 4 + 3) * 256 + ((remaining >> 24) & 255u)) * 32 + root_class])));
+                    }
+                    {
+                        uint remaining = support & plane1 & plane2 & plane3;
+                        a7 = uint(csubp(prime, int(a7 + tables[27152 + (((low_bin + 14u) * 4 + 0) * 256 + ((remaining >> 0) & 255u)) * 32 + root_class])));
+                        a7 = uint(csubp(prime, int(a7 + tables[27152 + (((low_bin + 14u) * 4 + 1) * 256 + ((remaining >> 8) & 255u)) * 32 + root_class])));
+                        a7 = uint(csubp(prime, int(a7 + tables[27152 + (((low_bin + 14u) * 4 + 2) * 256 + ((remaining >> 16) & 255u)) * 32 + root_class])));
+                        a7 = uint(csubp(prime, int(a7 + tables[27152 + (((low_bin + 14u) * 4 + 3) * 256 + ((remaining >> 24) & 255u)) * 32 + root_class])));
+                    }
                     uint two_p = 2 * MODULUS;
                     {
                         uint x = a0, y = a4;

@@ -143,7 +143,9 @@ fn transform_tables(prime: NttPrime<i32>, twiddles: &NttTwiddles<i32, D>) -> Vec
             modulus - value
         }
     });
-    let mut tables = Vec::with_capacity(16 * ROWS * ROWS + 16 + D + 2 * D + 16 * D + 2 * D);
+    let mut tables = Vec::with_capacity(
+        16 * ROWS * ROWS + 16 + D + 2 * D + 16 * D + 2 * D + 16 * 4 * 256 * ROWS,
+    );
     for digit in 0..16 {
         for row in 0..ROWS {
             for frequency in 0..ROWS {
@@ -180,5 +182,24 @@ fn transform_tables(prime: NttPrime<i32>, twiddles: &NttTwiddles<i32, D>) -> Vec
         }
     }
     tables.extend(powers);
+    // The source shader indexes these canonical subset sums from word 27152,
+    // in digit / eight-row group / byte mask / root-class order. Clearing the
+    // lowest mask bit refers to an earlier entry in the same group.
+    let subset_start = tables.len();
+    for digit in 0..16 {
+        for group in 0..4 {
+            tables.extend([0; ROWS]);
+            for mask in 1usize..256 {
+                let row = group * 8 + mask.trailing_zeros() as usize;
+                let previous = mask & (mask - 1);
+                for frequency in 0..ROWS {
+                    let sum = tables
+                        [subset_start + ((digit * 4 + group) * 256 + previous) * ROWS + frequency]
+                        + tables[(digit * ROWS + row) * ROWS + frequency];
+                    tables.push(if sum >= modulus { sum - modulus } else { sum });
+                }
+            }
+        }
+    }
     tables
 }
