@@ -361,14 +361,23 @@ kernel void akita_onehot_shared_dot(
     // 6 KiB; 12 KiB with validation doubling.
     threadgroup uint key_tile[6 * 8 * 32];
     uint acc[8] = {};
+    for (uint i = tid; i < 6 * 8 * 32; i += 512) {
+        uint position = begin + i / 256;
+        uint limb = (i / 32) % 8, frequency = frequency_tile * 32 + i % 32;
+        key_tile[i] = position < end
+            ? key[ulong(position) * 4096 + limb * 512 + frequency] : 0;
+    }
+    metal::threadgroup_barrier(metal::mem_flags::mem_threadgroup);
     for (uint first = begin; first < end; first += DOT_BATCH) {
-        for (uint i = tid; i < 6 * 8 * 32; i += 512) {
-            uint position = first + i / 256;
+        // Fetch the next tile while the current tile serves all 16 rings.
+        uint next_key[3] = {};
+        for (uint k = 0; k < 3; k++) {
+            uint i = tid + k * 512;
+            uint position = first + DOT_BATCH + i / 256;
             uint limb = (i / 32) % 8, frequency = frequency_tile * 32 + i % 32;
-            key_tile[i] = position < end
+            next_key[k] = position < end
                 ? key[ulong(position) * 4096 + limb * 512 + frequency] : 0;
         }
-        metal::threadgroup_barrier(metal::mem_flags::mem_threadgroup);
         if (ring < p.rings) {
             uint frequency = frequency_tile * 32 + lane;
             uint source[6] = {};
@@ -385,8 +394,12 @@ kernel void akita_onehot_shared_dot(
                 acc[limb] = uint(csubp(prime, int(acc[limb] + value)));
             }
         }
-        // Inactive rounded output tasks still synchronize before tile reuse.
-        metal::threadgroup_barrier(metal::mem_flags::mem_threadgroup);
+        // All lanes, including inactive rings, synchronize before tile reuse.
+        if (first + DOT_BATCH < end) {
+            metal::threadgroup_barrier(metal::mem_flags::mem_threadgroup);
+            for (uint k = 0; k < 3; k++) key_tile[tid + k * 512] = next_key[k];
+            metal::threadgroup_barrier(metal::mem_flags::mem_threadgroup);
+        }
     }
     if (ring < p.rings) {
         for (uint limb = 0; limb < 8; limb++)
