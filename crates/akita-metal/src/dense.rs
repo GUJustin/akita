@@ -25,6 +25,10 @@ const LIMBS: usize = 5;
 const WINDOW_BLOCKS: usize = 4;
 const BLOCK_FIELDS: usize = D * 512;
 const WINDOW_FIELDS: usize = BLOCK_FIELDS * WINDOW_BLOCKS;
+/// Windows in flight. The device worker submits every filled window in one
+/// command buffer, so a commitment that shares the queue with long commands
+/// from another thread waits behind one of them per group, not per window.
+const SLOTS: usize = 8;
 
 fn shape(message: &str) -> AkitaMetalError {
     AkitaMetalError::Shape(message.into())
@@ -66,17 +70,26 @@ pub fn commit(
             return Err(shape("dense commitment requires 256 threads per group"));
         }
     }
-    metal.device().check_additional_peak(320 << 20)?;
+    let windows = active_blocks.div_ceil(WINDOW_BLOCKS);
+    let slots = SLOTS.min(windows);
+    // Two windows' buffers and the key fit in 320 MiB; each further window
+    // in flight adds 60 MiB.
+    let peak = checked::sum([
+        320 << 20,
+        checked::product([slots.saturating_sub(2), 60 << 20])
+            .ok_or_else(|| shape("dense workspace extent overflow"))?,
+    ])
+    .ok_or_else(|| shape("dense workspace extent overflow"))?;
+    metal.device().check_additional_peak(peak)?;
     let key = DenseKey::new(metal, matrix)?;
-    let (free_tx, free_rx) = sync_channel(2);
-    let (ready_tx, ready_rx) = sync_channel::<Window>(2);
-    let (done_tx, done_rx) = sync_channel::<Window>(2);
-    for _ in 0..2 {
+    let (free_tx, free_rx) = sync_channel(slots);
+    let (ready_tx, ready_rx) = sync_channel::<Window>(slots);
+    let (done_tx, done_rx) = sync_channel::<Window>(slots);
+    for _ in 0..slots {
         free_tx
             .send(Window::new(metal)?)
             .map_err(|_| shape("dense free queue disconnected"))?;
     }
-    let windows = active_blocks.div_ceil(WINDOW_BLOCKS);
     let mut output = Vec::with_capacity(output_len);
     let mut gpu = Duration::ZERO;
     std::thread::scope(|scope| {
@@ -94,11 +107,15 @@ pub fn commit(
         });
         let inverse = key.inverse;
         let worker = scope.spawn(move || -> Result<(), AkitaMetalError> {
-            for mut slot in ready_rx {
-                slot.execute(metal, &key)?;
-                done_tx
-                    .send(slot)
-                    .map_err(|_| shape("dense readback queue disconnected"))?;
+            while let Ok(first) = ready_rx.recv() {
+                let mut group = vec![first];
+                group.extend(ready_rx.try_iter().take(slots.saturating_sub(1)));
+                Window::execute(&mut group, metal, &key)?;
+                for slot in group {
+                    done_tx
+                        .send(slot)
+                        .map_err(|_| shape("dense readback queue disconnected"))?;
+                }
             }
             Ok(())
         });
@@ -109,7 +126,7 @@ pub fn commit(
                     .map_err(|_| shape("dense execution disconnected"))?;
                 gpu = gpu.saturating_add(slot.gpu);
                 slot.append(active_blocks, &mut output, inverse)?;
-                if index < windows.saturating_sub(2) {
+                if index < windows.saturating_sub(slots) {
                     free_tx
                         .send(slot)
                         .map_err(|_| shape("dense recycle queue disconnected"))?;

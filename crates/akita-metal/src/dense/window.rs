@@ -54,50 +54,58 @@ impl Window {
         self.index = index;
         Ok(self)
     }
+    /// Runs the filled `windows` in one command buffer, in order. The device
+    /// time of the whole group is recorded on its first window.
     pub(super) fn execute(
-        &mut self,
+        windows: &mut [Self],
         metal: &AkitaMetal,
         key: &DenseKey,
     ) -> Result<(), AkitaMetalError> {
         let mut batch = Batch::new(metal.device())?;
-        // SAFETY: fixed geometry is allocated by new; fill initializes the full
-        // input. Ordered dispatches initialize spectra, partials and residues.
-        unsafe {
-            batch.dispatch_unchecked(
-                metal.pipeline("akita_dense_source")?,
-                &[
-                    Binding::buffer(&self.fields),
-                    Binding::buffer(&self.spectra),
-                    Binding::buffer(&key.primes),
-                    Binding::buffer(&key.tables),
-                    Binding::buffer(&self.error),
-                ],
-                Grid::linear(1280 * 4 * 2 * 256, 256),
-            )?;
-            batch.dispatch_unchecked(
-                metal.pipeline("akita_dense_matvec")?,
-                &[
-                    Binding::buffer(&self.spectra),
-                    Binding::buffer(&key.transformed),
-                    Binding::buffer(&self.partial),
-                    Binding::buffer(&key.primes),
-                ],
-                Grid::linear(10 * 8 * 2 * 256, 256),
-            )?;
-            batch.dispatch_unchecked(
-                metal.pipeline("akita_dense_inverse")?,
-                &[
-                    Binding::buffer(&self.partial),
-                    Binding::buffer(&self.result),
-                    Binding::buffer(&key.primes),
-                    Binding::buffer(&key.tables),
-                ],
-                Grid::linear(10 * 4 * 2 * 256, 256),
-            )?;
+        for window in windows.iter() {
+            // SAFETY: fixed geometry is allocated by new; fill initializes the
+            // full input. Ordered dispatches initialize one window's spectra,
+            // partials and residues; windows own disjoint buffers.
+            unsafe {
+                batch.dispatch_unchecked(
+                    metal.pipeline("akita_dense_source")?,
+                    &[
+                        Binding::buffer(&window.fields),
+                        Binding::buffer(&window.spectra),
+                        Binding::buffer(&key.primes),
+                        Binding::buffer(&key.tables),
+                        Binding::buffer(&window.error),
+                    ],
+                    Grid::linear(1280 * 4 * 2 * 256, 256),
+                )?;
+                batch.dispatch_unchecked(
+                    metal.pipeline("akita_dense_matvec")?,
+                    &[
+                        Binding::buffer(&window.spectra),
+                        Binding::buffer(&key.transformed),
+                        Binding::buffer(&window.partial),
+                        Binding::buffer(&key.primes),
+                    ],
+                    Grid::linear(10 * 8 * 2 * 256, 256),
+                )?;
+                batch.dispatch_unchecked(
+                    metal.pipeline("akita_dense_inverse")?,
+                    &[
+                        Binding::buffer(&window.partial),
+                        Binding::buffer(&window.result),
+                        Binding::buffer(&key.primes),
+                        Binding::buffer(&key.tables),
+                    ],
+                    Grid::linear(10 * 4 * 2 * 256, 256),
+                )?;
+            }
         }
-        self.gpu = batch.commit_and_wait()?;
-        if self.error.read()?.iter().any(|&x| x != 0) {
-            return Err(shape("dense source exceeds five balanced digits"));
+        let gpu = batch.commit_and_wait()?;
+        for (index, window) in windows.iter_mut().enumerate() {
+            window.gpu = if index == 0 { gpu } else { Duration::ZERO };
+            if window.error.read()?.iter().any(|&x| x != 0) {
+                return Err(shape("dense source exceeds five balanced digits"));
+            }
         }
         Ok(())
     }
