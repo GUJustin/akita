@@ -13,7 +13,7 @@ pub(super) struct Window {
 }
 impl Window {
     pub(super) fn new(metal: &AkitaMetal) -> Result<Self, AkitaMetalError> {
-        let d = metal.dense_device();
+        let d = metal.device();
         Ok(Self {
             fields: DeviceBuffer::zeroed(d, WINDOW_FIELDS)?,
             spectra: DeviceBuffer::zeroed(d, 2 * 4 * WIDTH * D)?,
@@ -61,7 +61,7 @@ impl Window {
         metal: &AkitaMetal,
         key: &DenseKey,
     ) -> Result<(), AkitaMetalError> {
-        let mut batch = Batch::new(metal.dense_device())?;
+        let mut batch = Batch::new(metal.device())?;
         for window in windows.iter() {
             // SAFETY: fixed geometry is allocated by new; fill initializes the
             // full input. Ordered dispatches initialize one window's spectra,

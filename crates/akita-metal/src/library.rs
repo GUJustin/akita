@@ -15,10 +15,6 @@ pub(crate) struct Instance {
 /// An explicitly owned device and its precompiled trace pipelines.
 pub struct AkitaMetal {
     device: Device,
-    /// The same GPU behind a command queue of its own. A dense commitment
-    /// that runs beside a trace commitment submits here, so its short
-    /// commands do not queue behind the trace commitment's long ones.
-    dense_device: Device,
     library: ShaderLibrary,
 }
 
@@ -101,19 +97,11 @@ impl AkitaMetal {
         }
         spec = spec.source("akita instantiations", &instantiations);
         let library = ShaderLibrary::compile(&device, &spec)?;
-        Ok(Self {
-            device,
-            dense_device: Device::system_default()?,
-            library,
-        })
+        Ok(Self { device, library })
     }
 
     pub fn device(&self) -> &Device {
         &self.device
-    }
-
-    pub(crate) fn dense_device(&self) -> &Device {
-        &self.dense_device
     }
 
     pub(crate) fn pipeline(&self, name: &str) -> Result<&Pipeline, AkitaMetalError> {

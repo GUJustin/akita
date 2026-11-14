@@ -38,7 +38,7 @@ impl DenseKey {
                     .map(|&x| ((u64::from(x as u32) << 32) / (p.p as u64)) as u32 as i32),
             );
         }
-        let device = metal.dense_device();
+        let device = metal.device();
         let key = Self {
             inverse: params.garner.gamma()[1][0],
             transformed: DeviceBuffer::zeroed(device, 2 * ROWS * LIMBS * WIDTH * D)?,
