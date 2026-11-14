@@ -4,8 +4,6 @@ use std::mem::MaybeUninit;
 
 use akita_error::checked;
 use jolt_metal::runtime::DeviceBuffer;
-#[cfg(feature = "parallel")]
-use rayon::prelude::*;
 
 use crate::onehot::SourceLayout;
 use crate::{AkitaMetal, AkitaMetalError};
@@ -66,6 +64,7 @@ impl DeviceNativeK16Sources {
         fill: impl Fn(usize, &mut [[u64; 4]]) -> Result<(), AkitaMetalError> + Send + Sync,
     ) -> Result<Self, AkitaMetalError> {
         const ROWS_PER_TASK: usize = 8192;
+        const PRODUCER_THREADS: usize = 4;
         if !(1..=64).contains(&columns.len()) || stored_rows > logical_rows {
             return Err(AkitaMetalError::Shape(
                 "packed K16 source prefix or columns disagree with geometry".into(),
@@ -108,19 +107,45 @@ impl DeviceNativeK16Sources {
                 }
                 Ok::<_, AkitaMetalError>(())
             };
-        // Tasks write disjoint row ranges, each through a scratch of its own.
-        #[cfg(feature = "parallel")]
-        destination
-            .par_chunks_mut(ROWS_PER_TASK)
-            .enumerate()
-            .try_for_each_init(|| vec![[0; 4]; ROWS_PER_TASK], produce)?;
-        #[cfg(not(feature = "parallel"))]
-        {
-            let mut scratch = vec![[0; 4]; ROWS_PER_TASK];
-            for task in destination.chunks_mut(ROWS_PER_TASK).enumerate() {
-                produce(&mut scratch, task)?;
-            }
-        }
+        // A window is filled while a trace commitment's other host work
+        // holds the shared pool, where a parallel iterator started here would
+        // wait its turn. A few threads of this call's own fill disjoint row
+        // ranges instead, each through its own scratch.
+        let tasks_per_thread = destination
+            .len()
+            .div_ceil(ROWS_PER_TASK)
+            .div_ceil(PRODUCER_THREADS)
+            .max(1);
+        let rows_per_thread = checked::product([tasks_per_thread, ROWS_PER_TASK])
+            .ok_or_else(|| AkitaMetalError::Shape("packed K16 producer extent overflows".into()))?;
+        std::thread::scope(|scope| {
+            let produce = &produce;
+            let workers: Vec<_> = destination
+                .chunks_mut(rows_per_thread)
+                .enumerate()
+                .map(|(part, rows)| {
+                    scope.spawn(move || {
+                        let mut scratch = vec![[0; 4]; ROWS_PER_TASK];
+                        let first_task =
+                            checked::product([part, tasks_per_thread]).ok_or_else(|| {
+                                AkitaMetalError::Shape("packed K16 task index overflows".into())
+                            })?;
+                        for (offset, task) in rows.chunks_mut(ROWS_PER_TASK).enumerate() {
+                            let index = checked::sum([first_task, offset]).ok_or_else(|| {
+                                AkitaMetalError::Shape("packed K16 task index overflows".into())
+                            })?;
+                            produce(&mut scratch, (index, task))?;
+                        }
+                        Ok::<_, AkitaMetalError>(())
+                    })
+                })
+                .collect();
+            workers.into_iter().try_for_each(|worker| {
+                worker
+                    .join()
+                    .map_err(|_| AkitaMetalError::Shape("packed K16 producer panicked".into()))?
+            })
+        })?;
         // SAFETY: the completed loop covers every row and writes all four words
         // from initialized scratch (or the empty dummy above). An error returns
         // before this point. No GPU work has been submitted.
