@@ -28,7 +28,9 @@ const WINDOW_FIELDS: usize = BLOCK_FIELDS * WINDOW_BLOCKS;
 /// Windows in flight. The device worker submits every filled window in one
 /// command buffer, so a commitment that shares the queue with long commands
 /// from another thread waits behind one of them per group, not per window.
-const SLOTS: usize = 8;
+/// While one group is on the device only the other slots can be refilled, so
+/// a steady group holds half of them: eight windows.
+const SLOTS: usize = 16;
 
 fn shape(message: &str) -> AkitaMetalError {
     AkitaMetalError::Shape(message.into())
