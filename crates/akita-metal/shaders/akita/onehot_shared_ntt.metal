@@ -10,6 +10,7 @@ kernel void akita_onehot_shared_source(
     device const uint* source_for_ring [[buffer(4)]],
     device uint* spectra [[buffer(5)]],
     constant OneHotLimbParams& p [[buffer(6)]],
+    device uchar* occupied [[buffer(7)]],
     uint index [[thread_position_in_grid]]) {
     uint lane = index % 32, task = index / 32;
     uint ring = task % p.rings;
@@ -28,6 +29,7 @@ kernel void akita_onehot_shared_source(
     uint bin_base = ((index / 32) % 4) * 512 + lane;
     NttPrime prime = p.prime;
     prime.p = int(MODULUS);
+    bool nonempty = false;
     if (position < p.positions && first < live) {
         uint present = uint(metal::min(32ul, live - first));
         uint local_digit = 255;
@@ -43,6 +45,7 @@ kernel void akita_onehot_shared_source(
         } else {
             kind = kinds[source.hot_offset + (first / 32) * source.hot_stride];
         }
+        nonempty = kind != 255;
         if (kind < 16) {
             for (uint v = 0; v < 16; v++)
                 a[v] = tables[17936 + kind * 512 + v * 32 + lane];
@@ -332,7 +335,11 @@ kernel void akita_onehot_shared_source(
             }
         }
     }
-    // All allocated slots are written, including the final span's zero suffix.
+    // Every cell of an active part gets its mark. The dot reads a spectrum
+    // only where the mark is set, so an empty cell's slots stay unwritten.
+    if (lane == 0)
+        occupied[(ulong(part) * p.reconstruction_positions + position_in_part) * p.rings + ring] = uchar(nonempty);
+    if (!nonempty) return;
     for (uint v = 0; v < 16; v++) {
         uint frequency = v * 32 + lane;
         ulong out = (((ulong(part) * 8 + frequency / 64) * p.reconstruction_positions
@@ -347,6 +354,7 @@ kernel void akita_onehot_shared_dot(
     device const uint* key [[buffer(1)]],
     device uint* residues [[buffer(2)]],
     constant OneHotLimbParams& p [[buffer(3)]],
+    device const uchar* occupied [[buffer(4)]],
     uint group [[threadgroup_position_in_grid]],
     uint tid [[thread_index_in_threadgroup]]) {
     static_assert(DOT_BATCH == 6, "the shared tile has six key positions");
@@ -379,19 +387,26 @@ kernel void akita_onehot_shared_dot(
                 ? key[ulong(position) * 4096 + limb * 512 + frequency] : 0;
         }
         if (ring < p.rings) {
-            uint frequency = frequency_tile * 32 + lane;
-            uint source[6] = {};
-            for (uint r = 0; r < DOT_BATCH; r++) if (first + r < end) {
-                ulong offset = (((ulong(part) * 8 + frequency / 64) * p.reconstruction_positions
-                    + first - begin + r) * p.rings + ring) * 64 + frequency % 64;
-                source[r] = spectra[offset];
-            }
-            for (uint limb = 0; limb < 8; limb++) {
-                ulong sum = 0;
-                for (uint r = 0; r < DOT_BATCH; r++)
-                    sum += ulong(key_tile[(r * 8 + limb) * 32 + lane]) * source[r];
-                uint value = onehot_limb_dot_reduce(sum, prime, MODULUS);
-                acc[limb] = uint(csubp(prime, int(acc[limb] + value)));
+            // One lane per tile position fetches its mark; the SIMD group,
+            // which owns one ring, then skips empty cells together.
+            bool marked = lane < DOT_BATCH && first + lane < end
+                && occupied[(ulong(part) * p.reconstruction_positions + first - begin + lane) * p.rings + ring] != 0;
+            uint cells = uint(metal::simd_ballot(marked).operator unsigned long());
+            if (cells != 0) {
+                uint frequency = frequency_tile * 32 + lane;
+                uint source[6] = {};
+                for (uint r = 0; r < DOT_BATCH; r++) if (((cells >> r) & 1u) != 0) {
+                    ulong offset = (((ulong(part) * 8 + frequency / 64) * p.reconstruction_positions
+                        + first - begin + r) * p.rings + ring) * 64 + frequency % 64;
+                    source[r] = spectra[offset];
+                }
+                for (uint limb = 0; limb < 8; limb++) {
+                    ulong sum = 0;
+                    for (uint r = 0; r < DOT_BATCH; r++)
+                        sum += ulong(key_tile[(r * 8 + limb) * 32 + lane]) * source[r];
+                    uint value = onehot_limb_dot_reduce(sum, prime, MODULUS);
+                    acc[limb] = uint(csubp(prime, int(acc[limb] + value)));
+                }
             }
         }
         // All lanes, including inactive rings, synchronize before tile reuse.

@@ -57,9 +57,11 @@ pub(super) fn instances() -> Vec<Instance> {
 }
 
 struct Buffers {
-    // These never expose host reads. Each GPU consumer follows its full writer
-    // in the same batch, including zero writes for omitted source positions.
+    // These never expose host reads. Each GPU consumer follows its writer in
+    // the same batch. The source marks every ring-position cell in `occupied`
+    // and writes spectra only for marked cells; the dot reads only those.
     spectra: DeviceBuffer<MaybeUninit<u32>>,
+    occupied: DeviceBuffer<MaybeUninit<u8>>,
     residues: DeviceBuffer<MaybeUninit<u32>>,
     partials: DeviceBuffer<MaybeUninit<F>>,
     out: DeviceBuffer<F>,
@@ -172,6 +174,8 @@ impl<'a> SharedKeyNttWorkspace<'a> {
         }
         let spectrum_len = checked::product([parts, spectrum_per_part])
             .ok_or_else(|| AkitaMetalError::Shape("source workspace extent overflows".into()))?;
+        let occupied_len = checked::product([parts, matrix.reconstruction_positions, layout.rings])
+            .ok_or_else(|| AkitaMetalError::Shape("occupancy extent overflows".into()))?;
         let residue_len = checked::product([parts, residue_per_part])
             .ok_or_else(|| AkitaMetalError::Shape("residue workspace extent overflows".into()))?;
         let partial_len = checked::product([parts, layout.len])
@@ -220,6 +224,7 @@ impl<'a> SharedKeyNttWorkspace<'a> {
             .collect::<Result<Vec<_>, AkitaMetalError>>()?;
         if self.buffers.as_ref().is_none_or(|buffers| {
             buffers.spectra.len() != spectrum_len
+                || buffers.occupied.len() != occupied_len
                 || buffers.residues.len() != residue_len
                 || buffers.partials.len() != partial_len
                 || buffers.out.len() != layout.len
@@ -227,6 +232,7 @@ impl<'a> SharedKeyNttWorkspace<'a> {
             self.buffers = None;
             self.buffers = Some(Buffers {
                 spectra: DeviceBuffer::uninit(device, spectrum_len)?,
+                occupied: DeviceBuffer::uninit(device, occupied_len.max(1))?,
                 residues: DeviceBuffer::uninit(device, residue_len)?,
                 partials: DeviceBuffer::uninit(device, partial_len)?,
                 out: DeviceBuffer::zeroed(device, layout.len)?,
@@ -262,9 +268,10 @@ impl<'a> SharedKeyNttWorkspace<'a> {
         for params in &windows {
             let active = params.parts as usize;
             // SAFETY: all source/key extents are validated by CommitLayout.
-            // Producer writes every spectrum slot consumed by dot, including
-            // absent/partial positions. Dot and inverse each write all active
-            // outputs before the next consumer. Unused capacity is never read.
+            // Producer marks every cell of the active parts and writes each
+            // marked cell's spectrum; dot reads spectra only for marked cells.
+            // Dot and inverse each write all active outputs before the next
+            // consumer. Unused capacity is never read.
             // All 512 dot threads reach barriers; buffers/params live to wait.
             unsafe {
                 batch.dispatch_unchecked(
@@ -277,6 +284,7 @@ impl<'a> SharedKeyNttWorkspace<'a> {
                         Binding::buffer(&source_map),
                         Binding::buffer(&buffers.spectra),
                         Binding::value(params),
+                        Binding::buffer(&buffers.occupied),
                     ],
                     Grid::linear(
                         active * matrix.reconstruction_positions * layout.rings * 32,
@@ -290,6 +298,7 @@ impl<'a> SharedKeyNttWorkspace<'a> {
                         Binding::buffer(&matrix.transformed),
                         Binding::buffer(&buffers.residues),
                         Binding::value(params),
+                        Binding::buffer(&buffers.occupied),
                     ],
                     Grid::linear(
                         active * (D / FREQUENCY_TILE) * output_tiles * DOT_THREADS,
