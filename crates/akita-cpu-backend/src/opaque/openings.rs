@@ -6,6 +6,7 @@ use akita_error::AkitaError;
 use akita_params::*;
 use akita_serialization::AkitaSerialize;
 use akita_types::*;
+use jolt_field::solinas::parallel::*;
 use jolt_field::{CanonicalEncoding, ExtField, Field, Fold, MulBaseUnreduced, Ring, Unreduced};
 use std::sync::Arc;
 
@@ -42,8 +43,9 @@ where
         session: &Self::ProofSessionHandle,
         requests: &[GroupOpeningRequest<'_, E, Self::CommitmentHandle, Self::WitnessHandle>],
     ) -> Result<Vec<PreparedGroupOpening<E, Self::PreparedOpeningHandle>>, AkitaError> {
-        requests
-            .iter()
+        // The groups' openings are independent. A group whose source computes
+        // on a device waits for it, so the others are prepared meanwhile.
+        cfg_iter!(requests)
             .map(|request| {
                 let context = &request.context;
                 let source = request.source;
