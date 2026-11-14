@@ -4,6 +4,8 @@ use std::mem::MaybeUninit;
 
 use akita_error::checked;
 use jolt_metal::runtime::DeviceBuffer;
+#[cfg(feature = "parallel")]
+use rayon::prelude::*;
 
 use crate::onehot::SourceLayout;
 use crate::{AkitaMetal, AkitaMetalError};
@@ -106,9 +108,18 @@ impl DeviceNativeK16Sources {
                 }
                 Ok::<_, AkitaMetalError>(())
             };
-        let mut scratch = vec![[0; 4]; ROWS_PER_TASK];
-        for task in destination.chunks_mut(ROWS_PER_TASK).enumerate() {
-            produce(&mut scratch, task)?;
+        // Tasks write disjoint row ranges, each through a scratch of its own.
+        #[cfg(feature = "parallel")]
+        destination
+            .par_chunks_mut(ROWS_PER_TASK)
+            .enumerate()
+            .try_for_each_init(|| vec![[0; 4]; ROWS_PER_TASK], produce)?;
+        #[cfg(not(feature = "parallel"))]
+        {
+            let mut scratch = vec![[0; 4]; ROWS_PER_TASK];
+            for task in destination.chunks_mut(ROWS_PER_TASK).enumerate() {
+                produce(&mut scratch, task)?;
+            }
         }
         // SAFETY: the completed loop covers every row and writes all four words
         // from initialized scratch (or the empty dummy above). An error returns
