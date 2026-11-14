@@ -80,7 +80,7 @@ pub fn commit(
             .ok_or_else(|| shape("dense workspace extent overflow"))?,
     ])
     .ok_or_else(|| shape("dense workspace extent overflow"))?;
-    metal.device().check_additional_peak(peak)?;
+    metal.dense_device().check_additional_peak(peak)?;
     let key = DenseKey::new(metal, matrix)?;
     let (free_tx, free_rx) = sync_channel(slots);
     let (ready_tx, ready_rx) = sync_channel::<Window>(slots);
