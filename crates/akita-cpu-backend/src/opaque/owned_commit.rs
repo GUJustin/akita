@@ -1,7 +1,8 @@
 //! Commitment execution and persistence admission at the owning backend boundary.
 use super::owned::{CommitOutput, CommitmentHandle, CommittedSource, SourceHandle};
+use crate::arithmetic::requirements::warm_joined_ntt_requirements;
 use crate::commitment::{AcceptedReach, CommitmentExecutor, GroupContext, PortableStatePolicy};
-use crate::opaque::CpuBackend;
+use crate::opaque::{CpuBackend, NttExecutionRequirements};
 use akita_config::{CommitmentConfig, TrustedScheduleCatalog};
 use akita_error::AkitaError;
 use akita_serialization::AkitaSerialize;
@@ -147,8 +148,34 @@ where
             negative_abs,
             positive,
         };
-        let (committed_group, prover_state) =
-            executor.execute_full_via_outer_image(self, profile, &sources, Some(accepted))?;
+        // With `AKITA_PREWARM_OPENING_NTT=1`, a final group's commitment also
+        // builds the setup transforms its opening will need, on another thread
+        // while the commitment runs. They depend only on the public setup, so
+        // the opening then finds them cached instead of building them itself.
+        let planned = if std::env::var_os("AKITA_PREWARM_OPENING_NTT").is_some_and(|v| v == "1") {
+            crate::commitment::scheduled_opening::<Cfg, _>(
+                &sources,
+                &prepared.expanded,
+                family,
+                context,
+            )?
+            .map(NttExecutionRequirements::from_commit_and_prove_schedule)
+            .transpose()?
+        } else {
+            None
+        };
+        let (committed_group, prover_state) = std::thread::scope(|scope| {
+            let warm = planned.as_ref().map(|planned| {
+                scope.spawn(move || warm_joined_ntt_requirements(self, prepared, planned))
+            });
+            let committed =
+                executor.execute_full_via_outer_image(self, profile, &sources, Some(accepted));
+            // A failed prewarm leaves the opening to build what it needs.
+            if let Some(warm) = warm {
+                drop(warm.join());
+            }
+            committed
+        })?;
         let private_handle = CommitmentHandle {
             owner: source.owner,
             committed: Arc::new(CommittedSource {

@@ -344,6 +344,36 @@ where
     Ok(())
 }
 
+/// The schedule a final group with precommitted groups will open under, when
+/// its context selects that row from the catalog; `None` for a standalone
+/// group or explicit commit params.
+pub(crate) fn scheduled_opening<'a, Cfg, P>(
+    polys: &[P],
+    expanded: &AkitaExpandedSetup<Cfg::Field>,
+    schedules: &'a TrustedScheduleCatalog<Cfg>,
+    context: GroupContext<'_>,
+) -> Result<Option<&'a akita_params::FoldSchedule>, AkitaError>
+where
+    Cfg: CommitmentConfig,
+    Cfg::Field: Field + CanonicalEncoding,
+    P: CommitmentSource<Cfg::Field>,
+{
+    if matches!(context.parameter_source, GroupParameterSource::Explicit(_))
+        || !matches!(
+            context.precommitted_groups,
+            PrecommittedGroupContext::WithPrecommittedGroups(_)
+        )
+    {
+        return Ok(None);
+    }
+    let key = ScheduleLookupKey {
+        root_accumulated_setup_prefix_len: 0,
+        final_group: resolve_polynomial_group_layout::<Cfg::Field, P>(polys, expanded)?,
+        precommitteds: context.precommitted_groups.as_slice().to_vec(),
+    };
+    Ok(Some(schedules.resolve_key(&key)?.schedule()))
+}
+
 /// Resolve the frozen commit params of one root commitment and admit its
 /// sources, returning the producer contract that admitted them.
 pub(crate) fn resolve_commit_params<Cfg, P>(
