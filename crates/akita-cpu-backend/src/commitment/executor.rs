@@ -203,6 +203,10 @@ where
         })
     }
 
+    /// Ensure the NTT slots a request reads before its first stage. A split
+    /// route's outer slot is left to [`Self::prepare_split_outer_resources`],
+    /// which runs once the inner image exists: the inner stage never reads
+    /// that slot, so it does not wait for it to be built.
     fn prepare_request_resources(
         &self,
         plan: &CommitmentExecutionPlan,
@@ -212,15 +216,23 @@ where
         for requirement in self.request_ntt_requirements(plan, compiled)? {
             if let Some(fused) = self.fused_for_plan(plan) {
                 fused.stage.ensure_ntt_slot(requirement)?;
-            } else {
-                match requirement.stage() {
-                    super::CommitmentNttStage::Inner => {
-                        self.split_inner()?.stage.ensure_ntt_slot(requirement)?
-                    }
-                    super::CommitmentNttStage::Outer => {
-                        self.split_outer()?.stage.ensure_ntt_slot(requirement)?
-                    }
-                }
+            } else if requirement.stage() == super::CommitmentNttStage::Inner {
+                self.split_inner()?.stage.ensure_ntt_slot(requirement)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Ensure the outer slot of a split route, immediately before its outer
+    /// stage.
+    fn prepare_split_outer_resources(
+        &self,
+        plan: &CommitmentExecutionPlan,
+    ) -> Result<(), AkitaError> {
+        let outer = self.split_outer()?;
+        if outer.stage.resources.is_controlled() {
+            if let Some(requirement) = plan.outer_ntt_requirement()? {
+                outer.stage.ensure_ntt_slot(requirement)?;
             }
         }
         Ok(())
@@ -377,7 +389,11 @@ where
     ) -> Result<(), AkitaError> {
         let compiled =
             compile_commitment_request(plan.inner(), sources, self.request_capabilities(plan)?)?;
-        self.prepare_request_resources(plan, &compiled)
+        self.prepare_request_resources(plan, &compiled)?;
+        if plan.uncompressed().is_some() && self.fused_for_plan(plan).is_none() {
+            self.prepare_split_outer_resources(plan)?;
+        }
+        Ok(())
     }
 
     /// Validate a complete portable-export route before commitment arithmetic.
@@ -543,6 +559,7 @@ where
             &resolved,
         )?;
         Self::validate_output_state(&binding, inner.image(), &inner_registration.owner, "inner")?;
+        self.prepare_split_outer_resources(plan)?;
         let u = if inner_registration
             .owner
             .same_owner(&outer_registration.owner)
