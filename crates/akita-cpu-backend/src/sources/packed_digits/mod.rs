@@ -11,6 +11,8 @@ use std::sync::Arc;
 use std::{iter::FusedIterator, ops::Range};
 
 use akita_error::{checked, AkitaError};
+
+use crate::opaque::PackedDigitSlice;
 #[cfg(feature = "parallel")]
 use rayon::prelude::*;
 
@@ -550,6 +552,18 @@ impl<'a> PackedSignedDigitView<'a> {
 
     pub(crate) fn bounds(self) -> SignedDigitBounds {
         self.bounds
+    }
+
+    /// The view's storage and geometry for a kernel that decodes it itself.
+    pub(crate) fn packed_slice(self) -> PackedDigitSlice<'a> {
+        PackedDigitSlice {
+            storage: self.storage,
+            bit_width: self.bit_width,
+            first: self.start,
+            stored: self.stored_len,
+            len: self.len,
+            abs_bound: self.bounds.negative_abs_max.max(self.bounds.positive_max),
+        }
     }
 
     pub(crate) fn get(self, index: usize) -> Option<i8> {

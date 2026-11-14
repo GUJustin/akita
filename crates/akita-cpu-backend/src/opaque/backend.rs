@@ -3,7 +3,9 @@
 use crate::arithmetic::CpuPreparedSetup;
 use crate::commitment::shared_inner::InnerRowPool;
 use crate::opaque::owned_prefix::CachedSetupPrefix;
-use crate::opaque::{BackendIdentity, CpuProofSessionHandle, OperationBinding};
+use crate::opaque::{
+    BackendIdentity, CpuProofSessionHandle, OperationBinding, PackedDigitCommitKernel,
+};
 use akita_config::{CommitmentConfig, TrustedScheduleCatalog};
 use akita_error::AkitaError;
 use akita_params::{FoldSchedule, OpeningClaimsLayout, SetupPrefixSlotId};
@@ -13,7 +15,7 @@ use akita_types::AkitaExpandedSetup;
 use core::marker::PhantomData;
 use jolt_field::{CanonicalEncoding, Field};
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 pub(super) struct SetupPrefixCache<T> {
     entries: Mutex<BTreeMap<SetupPrefixSlotId, Arc<T>>>,
@@ -94,6 +96,9 @@ pub struct CpuBackend<F: Field, E> {
     pub(super) setup_prefix_cache: SetupPrefixCache<CachedSetupPrefix<F>>,
     // Scoped to this backend's setup seed. Only live, identical ring rows share storage.
     pub(super) setup_prefix_inner_rows: InnerRowPool<F>,
+    /// Device arithmetic for the recursive witness's inner commitment, when
+    /// the application installed one.
+    packed_digit_commit: OnceLock<Arc<dyn PackedDigitCommitKernel<F>>>,
     extension: PhantomData<fn() -> E>,
 }
 
@@ -140,8 +145,20 @@ impl<F: Field, E> CpuBackend<F, E> {
             max_cached_ring_switch_elements,
             setup_prefix_cache: SetupPrefixCache::default(),
             setup_prefix_inner_rows: InnerRowPool::default(),
+            packed_digit_commit: OnceLock::new(),
             extension: PhantomData,
         })
+    }
+
+    /// Installs device arithmetic for the recursive witness's inner
+    /// commitment. A backend keeps the first kernel it is given for its life;
+    /// returns whether `kernel` is that one.
+    pub fn install_packed_digit_commit(&self, kernel: Arc<dyn PackedDigitCommitKernel<F>>) -> bool {
+        self.packed_digit_commit.set(kernel).is_ok()
+    }
+
+    pub(crate) fn packed_digit_commit(&self) -> Option<&dyn PackedDigitCommitKernel<F>> {
+        self.packed_digit_commit.get().map(Arc::as_ref)
     }
 
     #[cfg(test)]
@@ -302,6 +319,7 @@ impl<F: Field, E> CpuBackend<F, E> {
             max_cached_ring_switch_elements,
             setup_prefix_cache: SetupPrefixCache::default(),
             setup_prefix_inner_rows: InnerRowPool::default(),
+            packed_digit_commit: OnceLock::new(),
             extension: PhantomData,
         })
     }

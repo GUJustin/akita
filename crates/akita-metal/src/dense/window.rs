@@ -112,7 +112,7 @@ impl Window {
     #[expect(
         clippy::indexing_slicing,
         clippy::arithmetic_side_effects,
-        reason = "fixed residue geometry and sub-30-bit primes bound all indices and CRT products"
+        reason = "fixed residue geometry bounds all indices"
     )]
     pub(super) fn append(
         &mut self,
@@ -121,31 +121,16 @@ impl Window {
         inverse: u64,
     ) -> Result<(), AkitaMetalError> {
         let residues = self.result.read()?;
-        let p0 = Q32_PRIMES[0].p as u64;
-        let p1 = Q32_PRIMES[1].p as u64;
-        let product = p0 * p1;
         for b in 0..WINDOW_BLOCKS.min(blocks - self.index * WINDOW_BLOCKS) {
             for row in 0..ROWS {
                 for c in 0..D {
-                    let mut acc = F::from_u64(0);
-                    for limb in (0..LIMBS).rev() {
-                        let a = residues[((b * 10 + row * 5 + limb) * D) + c] as u64;
-                        let z = residues[(((4 + b) * 10 + row * 5 + limb) * D) + c] as u64;
-                        if a >= p0 || z >= p1 {
-                            return Err(shape("dense CRT residue outside prime"));
-                        }
-                        let x = a + p0 * ((z + p1 - a % p1) % p1 * inverse % p1);
-                        let centered = if x > product / 2 {
-                            -((product - x) as i64)
-                        } else {
-                            x as i64
-                        };
-                        let v = acc.to_canonical_u128();
-                        acc = F::from_u128(v << 26)
-                            + F::from_u128((v >> 102) * F::C)
-                            + F::from_i64(centered);
-                    }
-                    out.push(acc);
+                    let limbs = std::array::from_fn(|limb| {
+                        (
+                            residues[((b * 10 + row * 5 + limb) * D) + c],
+                            residues[(((4 + b) * 10 + row * 5 + limb) * D) + c],
+                        )
+                    });
+                    out.push(recompose(limbs, inverse)?);
                 }
             }
         }

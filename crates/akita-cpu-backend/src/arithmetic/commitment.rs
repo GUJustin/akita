@@ -395,9 +395,24 @@ impl<F: Field, E> CpuBackend<F, E> {
             log_basis: log_basis_inner,
         };
         if num_digits_inner == 1 {
-            let policy = I8CommitPolicy::Recursive {
-                raw: !digits.bounds().fits_balanced_log_basis(log_basis_inner),
-            };
+            let fits = digits.bounds().fits_balanced_log_basis(log_basis_inner);
+            if let Some(kernel) = self.packed_digit_commit().filter(|_| fits) {
+                let plan = CommitInnerPlan {
+                    ring_dimension: D,
+                    num_live_blocks,
+                    n_a: n_rows,
+                    num_positions_per_block,
+                    num_digits_inner,
+                    log_basis_inner,
+                };
+                // The view may be padded past its live blocks; the padding is zero.
+                let live_rings = ring_elems.min(num_live_blocks * num_positions_per_block);
+                let live = digits.slice(0..live_rings * D)?.packed_slice();
+                if let Some(rows) = kernel.commit(&prepared.expanded, live, &plan)? {
+                    return device_rows::<F, D>(rows, &plan);
+                }
+            }
+            let policy = I8CommitPolicy::Recursive { raw: !fits };
             self.commit_rows(
                 prepared,
                 n_rows,
@@ -427,6 +442,29 @@ impl<F: Field, E> CpuBackend<F, E> {
             )
         }
     }
+}
+
+/// A device kernel's flat rows as the host path returns them: one vector of
+/// `plan.n_a` rings per live block.
+fn device_rows<F: Field, const D: usize>(
+    coefficients: Vec<F>,
+    plan: &CommitInnerPlan,
+) -> Result<Vec<Vec<CyclotomicRing<F, D>>>, AkitaError> {
+    let (rings, tail) = coefficients.as_chunks::<D>();
+    if plan.n_a == 0 || !tail.is_empty() || rings.len() != plan.num_live_blocks * plan.n_a {
+        return Err(AkitaError::Internal(
+            "device commitment rows disagree with their plan".into(),
+        ));
+    }
+    Ok(rings
+        .chunks_exact(plan.n_a)
+        .map(|block| {
+            block
+                .iter()
+                .map(|ring| CyclotomicRing::from_coefficients(*ring))
+                .collect()
+        })
+        .collect())
 }
 
 fn dense_i8_exact_ifma52_preferred<F: Field + CanonicalEncoding, const D: usize>(

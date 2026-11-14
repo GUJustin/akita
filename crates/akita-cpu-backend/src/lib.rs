@@ -54,8 +54,8 @@ pub mod custom_source {
     pub use crate::opaque::{
         aggregate_decompose_fold_witnesses, CommitInnerPlan, CpuFoldResponses,
         DecomposeFoldBatchPlan, DecomposeFoldPlan, DecomposeFoldWitness, OpeningBatchKernel,
-        OpeningFoldKernel, OpeningFoldOutput, OpeningFoldPlan,
-        SubringCoefficientPackingBatchKernel, SubringCoefficientPackingPartials,
+        OpeningFoldKernel, OpeningFoldOutput, OpeningFoldPlan, PackedDigitCommitKernel,
+        PackedDigitSlice, SubringCoefficientPackingBatchKernel, SubringCoefficientPackingPartials,
         SubringCoefficientPackingPlan,
     };
     pub use crate::sources::onehot::OneHotBatchView;

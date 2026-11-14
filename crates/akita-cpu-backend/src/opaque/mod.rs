@@ -16,6 +16,7 @@ pub(crate) mod operation_plans;
 mod owned;
 mod owned_commit;
 mod owned_prefix;
+mod packed_commit;
 pub(crate) mod plans;
 mod prepared_opening;
 pub(crate) mod recursive;
@@ -78,6 +79,7 @@ pub use operation_plans::{
 };
 pub(crate) use operation_plans::{RingSwitchRelationPlan, ValidatedFoldRelationPlan};
 pub use owned::{CommitOutput, CommitmentHandle, CpuSource, SourceHandle};
+pub use packed_commit::{PackedDigitCommitKernel, PackedDigitSlice};
 pub(crate) use recursive::build_w_evals_compact;
 pub(crate) use recursive::OpaqueRecursiveWitness;
 pub(in crate::opaque) use recursive::{

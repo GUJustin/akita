@@ -1,5 +1,6 @@
 //! Bounded dense degree-512 commitments over five balanced base-2^14 digits.
 mod key;
+pub mod packed;
 mod window;
 
 use crate::{AkitaMetal, AkitaMetalError};
@@ -34,6 +35,34 @@ const SLOTS: usize = 16;
 
 fn shape(message: &str) -> AkitaMetalError {
     AkitaMetalError::Shape(message.into())
+}
+
+/// One coefficient from its five key-digit products, least significant digit
+/// first, each given by its residues modulo the two primes.
+#[expect(
+    clippy::arithmetic_side_effects,
+    reason = "sub-30-bit primes bound the CRT products"
+)]
+fn recompose(limbs: [(i32, i32); LIMBS], inverse: u64) -> Result<F, AkitaMetalError> {
+    let p0 = Q32_PRIMES[0].p as u64;
+    let p1 = Q32_PRIMES[1].p as u64;
+    let product = p0 * p1;
+    let mut acc = F::from_u64(0);
+    for (a, z) in limbs.into_iter().rev() {
+        let (a, z) = (a as u64, z as u64);
+        if a >= p0 || z >= p1 {
+            return Err(shape("dense CRT residue outside prime"));
+        }
+        let x = a + p0 * ((z + p1 - a % p1) % p1 * inverse % p1);
+        let centered = if x > product / 2 {
+            -((product - x) as i64)
+        } else {
+            x as i64
+        };
+        let v = acc.to_canonical_u128();
+        acc = F::from_u128(v << 26) + F::from_u128((v >> 102) * F::C) + F::from_i64(centered);
+    }
+    Ok(acc)
 }
 
 /// Commit an implicitly zero-padded field prefix. The source must fit five
