@@ -100,6 +100,7 @@ pub fn fold(
         .ok_or_else(|| shape("dense fold challenge storage overflow"))?;
     let peak = checked::sum([
         capacity * 16,
+        capacity * 16,
         capacity * DIGITS * 4,
         count * 8,
         challenge_bytes,
@@ -109,6 +110,12 @@ pub fn fold(
     .ok_or_else(|| shape("dense fold storage overflow"))?;
     device.check_additional_peak(peak)?;
     let tables = tables::Tables::new();
+    #[cfg(feature = "parallel")]
+    let challenge_values: Vec<u32> = challenges
+        .par_iter()
+        .flat_map_iter(|c| tables.challenge(c))
+        .collect();
+    #[cfg(not(feature = "parallel"))]
     let challenge_values: Vec<u32> = challenges
         .iter()
         .flat_map(|c| tables.challenge(c))
@@ -118,32 +125,41 @@ pub fn fold(
     let roots = DeviceBuffer::from_slice(device, &tables.roots)?;
     let inverse_roots = DeviceBuffer::from_slice(device, &tables.inverse_roots)?;
     let untwist = DeviceBuffer::from_slice(device, &tables.untwist)?;
+    // Two source windows: the host fills the next one while the device
+    // folds the current one.
     let mut fields = DeviceBuffer::<MaybeUninit<F>>::uninit(device, capacity)?;
+    let mut staged = DeviceBuffer::<MaybeUninit<F>>::uninit(device, capacity)?;
     let spectra = DeviceBuffer::<MaybeUninit<u32>>::uninit(device, capacity * DIGITS)?;
     let folded = DeviceBuffer::<MaybeUninit<u32>>::uninit(device, count)?;
     let output = DeviceBuffer::<MaybeUninit<i32>>::uninit(device, count)?;
     let mut error = DeviceBuffer::from_slice(device, &[0u32])?;
     let mut gpu = std::time::Duration::ZERO;
+    // Writes the window of blocks from `first` on, zero past the source.
+    let fill_window =
+        |window: &mut DeviceBuffer<MaybeUninit<F>>, first: usize| -> Result<(), AkitaMetalError> {
+            let blocks = WINDOW.min(challenges.len() - first);
+            let start = first * block_fields;
+            let slots = &mut window.write_uninit()?[..blocks * block_fields];
+            let fill = |(i, chunk): (usize, &mut [MaybeUninit<F>])| {
+                let offset = start + i * 16_384;
+                let live = coefficients.get(offset..).unwrap_or(&[]);
+                let n = live.len().min(chunk.len());
+                for (slot, &value) in chunk[..n].iter_mut().zip(&live[..n]) {
+                    slot.write(value);
+                }
+                for slot in &mut chunk[n..] {
+                    slot.write(F::from_u64(0));
+                }
+            };
+            #[cfg(feature = "parallel")]
+            slots.par_chunks_mut(16_384).enumerate().for_each(fill);
+            #[cfg(not(feature = "parallel"))]
+            slots.chunks_mut(16_384).enumerate().for_each(fill);
+            Ok(())
+        };
+    fill_window(&mut fields, 0)?;
     for first in (0..challenges.len()).step_by(WINDOW) {
         let blocks = WINDOW.min(challenges.len() - first);
-        let start = first * block_fields;
-        let length = blocks * block_fields;
-        let slots = &mut fields.write_uninit()?[..length];
-        let fill = |(i, chunk): (usize, &mut [std::mem::MaybeUninit<F>])| {
-            let offset = start + i * 16_384;
-            let live = coefficients.get(offset..).unwrap_or(&[]);
-            let n = live.len().min(chunk.len());
-            for (slot, &value) in chunk[..n].iter_mut().zip(&live[..n]) {
-                slot.write(value);
-            }
-            for slot in &mut chunk[n..] {
-                slot.write(F::from_u64(0));
-            }
-        };
-        #[cfg(feature = "parallel")]
-        slots.par_chunks_mut(16_384).enumerate().for_each(fill);
-        #[cfg(not(feature = "parallel"))]
-        slots.chunks_mut(16_384).enumerate().for_each(fill);
         let params = Params {
             prime: tables.prime,
             blocks: blocks as u32,
@@ -192,10 +208,25 @@ pub fn fold(
                 )?;
             }
         }
-        gpu = gpu.saturating_add(batch.commit_and_wait()?);
+        // The batch stays on this thread; a helper stages the next window.
+        let next = first + WINDOW;
+        let (completed, staged_next) = std::thread::scope(|scope| {
+            let staging =
+                (next < challenges.len()).then(|| scope.spawn(|| fill_window(&mut staged, next)));
+            let completed = batch.commit_and_wait();
+            let staged_next = staging.map_or(Ok(()), |helper| {
+                helper
+                    .join()
+                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+            });
+            (completed, staged_next)
+        });
+        gpu = gpu.saturating_add(completed?);
+        staged_next?;
         if error.read()?.iter().any(|&v| v != 0) {
             return Err(shape("dense fold source exceeds five balanced digits"));
         }
+        std::mem::swap(&mut fields, &mut staged);
     }
     // SAFETY: the final inverse completed and initialized all output coefficients.
     let result = unsafe { output.assume_init()? }.read()?.to_vec();
