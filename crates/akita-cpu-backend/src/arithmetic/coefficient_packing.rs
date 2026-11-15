@@ -387,8 +387,8 @@ where
             ));
         }
         for (extension_coordinate, &coordinate) in coordinates.iter().enumerate() {
-            let local_index =
-                geometry.partial_base_field_coordinate_index(extension_coordinate, subring_index)?;
+            let local_index = geometry
+                .partial_base_field_coordinate_index(extension_coordinate, subring_index)?;
             *output_coordinates.get_mut(local_index).ok_or_else(|| {
                 AkitaError::Internal(
                     "coefficient-packing output coordinate is outside its geometry".into(),

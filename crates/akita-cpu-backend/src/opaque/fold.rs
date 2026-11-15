@@ -241,9 +241,9 @@ impl<F: Field> CpuAcceptedFold<F> {
         // filled by this thread.
         let mut coefficients = vec![
             0i8;
-            plane_count
-                .checked_mul(D)
-                .ok_or_else(|| AkitaError::Internal("Z plane extent overflow".into()))?
+            plane_count.checked_mul(D).ok_or_else(|| {
+                AkitaError::Internal("Z plane extent overflow".into())
+            })?
         ];
         let (planes, _) = coefficients.as_chunks_mut::<D>();
         // Each row owns a disjoint `num_digits_fold`-wide plane window, so the
