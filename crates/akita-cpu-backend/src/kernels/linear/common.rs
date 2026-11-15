@@ -97,6 +97,11 @@ pub(super) fn balanced_digit_abs_bound(log_basis: u32) -> u64 {
     1u64 << (log_basis - 1)
 }
 
+/// Digits one worker scans for their extremes; a vector of several tiles
+/// is worth waking the pool for.
+#[cfg(feature = "parallel")]
+const PARALLEL_BOUND_SCAN_TILE: usize = 1 << 20;
+
 #[inline]
 pub(super) fn digit_rows_within_digit_bound<const D: usize>(
     rows: &[[i8; D]],
@@ -106,12 +111,28 @@ pub(super) fn digit_rows_within_digit_bound<const D: usize>(
     let bound = i16::try_from(digit_bound).unwrap_or(i16::MAX);
     // A branch-free min/max reduction vectorizes; a short-circuiting scan
     // tests one coefficient at a time.
-    let (low, high) = rows[..len.min(rows.len())]
-        .as_flattened()
-        .iter()
-        .fold((i8::MAX, i8::MIN), |(low, high), &coeff| {
-            (low.min(coeff), high.max(coeff))
-        });
+    let extremes = |coefficients: &[i8]| {
+        coefficients
+            .iter()
+            .fold((i8::MAX, i8::MIN), |(low, high), &coeff| {
+                (low.min(coeff), high.max(coeff))
+            })
+    };
+    let coefficients = rows[..len.min(rows.len())].as_flattened();
+    #[cfg(feature = "parallel")]
+    let (low, high) = if coefficients.len() >= 2 * PARALLEL_BOUND_SCAN_TILE {
+        coefficients
+            .par_chunks(PARALLEL_BOUND_SCAN_TILE)
+            .map(extremes)
+            .reduce(
+                || (i8::MAX, i8::MIN),
+                |(low, high), (tile_low, tile_high)| (low.min(tile_low), high.max(tile_high)),
+            )
+    } else {
+        extremes(coefficients)
+    };
+    #[cfg(not(feature = "parallel"))]
+    let (low, high) = extremes(coefficients);
     -bound <= i16::from(low) && i16::from(high) < bound
 }
 
