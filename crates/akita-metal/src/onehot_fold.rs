@@ -5,6 +5,8 @@ use std::{ops::Range, time::Duration};
 use akita_error::checked;
 use bytemuck::{Pod, Zeroable};
 use jolt_metal::runtime::{Batch, Binding, DeviceBuffer, Grid};
+#[cfg(feature = "parallel")]
+use rayon::prelude::*;
 
 use crate::onehot::{to_u32, to_u64, OneHotSources};
 use crate::{AkitaMetal, AkitaMetalError};
@@ -21,6 +23,9 @@ pub(crate) const FOLD: &str = "akita_k16_sparse_fold";
 pub(crate) const FOLD_NATIVE: &str = "akita_k16_native_sparse_fold";
 pub(crate) const FOLD_K256: &str = "akita_k256_sparse_fold";
 const THREADS: usize = 256;
+/// Output coefficients one worker copies out of the device buffer at a time.
+#[cfg(feature = "parallel")]
+const COPY_TILE: usize = 1 << 18;
 
 /// Logical geometry shared by every column; chunk ranges partition its blocks.
 #[derive(Clone, Copy, Debug)]
@@ -281,6 +286,21 @@ impl<'a> OneHotFoldWorkspace<'a> {
     }
 
     pub fn read(&mut self) -> Result<Vec<i32>, AkitaMetalError> {
-        Ok(self.output.read()?.to_vec())
+        let values = self.output.read()?;
+        #[cfg(feature = "parallel")]
+        if values.len() >= 2 * COPY_TILE {
+            let mut copy = Vec::with_capacity(values.len());
+            copy.spare_capacity_mut()
+                .par_chunks_mut(COPY_TILE)
+                .zip(values.par_chunks(COPY_TILE))
+                .for_each(|(slots, tile)| {
+                    let _ = slots.write_copy_of_slice(tile);
+                });
+            // SAFETY: the capacity holds `values.len()` slots and the tiles
+            // above wrote every one of them.
+            unsafe { copy.set_len(values.len()) };
+            return Ok(copy);
+        }
+        Ok(values.to_vec())
     }
 }

@@ -5,6 +5,8 @@ use super::key::PrimeTables;
 use super::*;
 use bytemuck::{Pod, Zeroable};
 use jolt_metal::runtime::{Batch, Binding, DeviceBuffer, Grid};
+#[cfg(feature = "parallel")]
+use rayon::prelude::*;
 use std::mem::MaybeUninit;
 
 pub(crate) const PIPELINES: [&str; 4] = [
@@ -18,6 +20,8 @@ pub(crate) const PIPELINES: [&str; 4] = [
 const WINDOW_BLOCKS: usize = 16;
 const PARTS: usize = 8;
 const THREADS: usize = 256;
+/// Packed digit bytes one worker uploads at a time.
+const UPLOAD_TILE: usize = 1 << 20;
 
 /// Signed digits of `bit_width` bits each, little-endian two's complement.
 /// Digit `i` of the logical vector is field `first + i` of `storage`, or zero
@@ -147,13 +151,21 @@ pub fn commit(
     let mut storage =
         DeviceBuffer::<MaybeUninit<u8>>::uninit(device, payload.len().saturating_add(1))?;
     let (body, tail) = storage.write_uninit()?.split_at_mut(payload.len());
-    for (slot, &byte) in body.iter_mut().zip(payload) {
-        let _ = slot.write(byte);
-    }
+    #[cfg(feature = "parallel")]
+    let tiles = body
+        .par_chunks_mut(UPLOAD_TILE)
+        .zip(payload.par_chunks(UPLOAD_TILE));
+    #[cfg(not(feature = "parallel"))]
+    let tiles = body
+        .chunks_mut(UPLOAD_TILE)
+        .zip(payload.chunks(UPLOAD_TILE));
+    tiles.for_each(|(slots, bytes)| {
+        let _ = slots.write_copy_of_slice(bytes);
+    });
     for slot in tail {
         let _ = slot.write(0);
     }
-    // SAFETY: the two loops wrote the payload and the single tail byte.
+    // SAFETY: the tiles wrote the payload and the loop the single tail byte.
     let storage = unsafe { storage.assume_init()? };
     let spectra = DeviceBuffer::<MaybeUninit<i32>>::uninit(device, spectra_len)?;
     let window_digits = extent([window_blocks, width, D])?;
@@ -278,20 +290,32 @@ fn append(
             .copied()
             .ok_or_else(|| shape("packed residue index outside its window"))
     };
-    for block in 0..live {
-        for row in 0..rows {
-            for coefficient in 0..D {
-                let mut limbs = [(0, 0); LIMBS];
-                for (limb, pair) in limbs.iter_mut().enumerate() {
-                    let key_row = row * LIMBS + limb;
-                    *pair = (
-                        residue(0, block, key_row, coefficient)?,
-                        residue(1, block, key_row, coefficient)?,
-                    );
-                }
-                output.push(recompose(limbs, inverse)?);
+    let count = live * rows * D;
+    let slots = output
+        .spare_capacity_mut()
+        .get_mut(..count)
+        .ok_or_else(|| shape("packed output exceeds its reserved extent"))?;
+    #[cfg(feature = "parallel")]
+    let rings = slots.par_chunks_mut(D);
+    #[cfg(not(feature = "parallel"))]
+    let mut rings = slots.chunks_mut(D);
+    rings.enumerate().try_for_each(|(ring, slots)| {
+        let (block, row) = (ring / rows, ring % rows);
+        for (coefficient, slot) in slots.iter_mut().enumerate() {
+            let mut limbs = [(0, 0); LIMBS];
+            for (limb, pair) in limbs.iter_mut().enumerate() {
+                let key_row = row * LIMBS + limb;
+                *pair = (
+                    residue(0, block, key_row, coefficient)?,
+                    residue(1, block, key_row, coefficient)?,
+                );
             }
+            let _ = slot.write(recompose(limbs, inverse)?);
         }
-    }
+        Ok::<(), AkitaMetalError>(())
+    })?;
+    // SAFETY: `count` is a multiple of `D`, so the rings above cover exactly
+    // the first `count` spare slots, and each wrote all of its own.
+    unsafe { output.set_len(output.len() + count) };
     Ok(())
 }
