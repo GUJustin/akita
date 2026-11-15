@@ -19,7 +19,6 @@ pub(super) const D: usize = 512;
 pub(super) const LIMBS: usize = 8;
 pub(super) const PREPARE_KEY: &str = "akita_onehot_prepare_key_fp128";
 pub(super) const ROWS: usize = D / 16;
-const KEY_COPY_THREADS: usize = 4;
 
 /// All rings of a flat Fp128 key, split into 16-bit limbs and transformed.
 ///
@@ -88,29 +87,6 @@ impl DeviceOneHotNttKey {
             let threads = checked::product([coefficients.len() / D, D / 2])
                 .ok_or_else(|| AkitaMetalError::Shape("the key grid overflows usize".into()))?;
             to_u32(threads)?;
-            // The field key is half a gigabyte at D = 512 and 2^16 positions,
-            // and the first commitment window waits for it: a few threads
-            // copy it in a third of the time one takes.
-            let mut source = DeviceBuffer::<MaybeUninit<Prime128Offset6A23801F>>::uninit(
-                device,
-                coefficients.len(),
-            )?;
-            let chunk = coefficients.len().div_ceil(KEY_COPY_THREADS);
-            std::thread::scope(|scope| {
-                for (slots, values) in source
-                    .write_uninit()?
-                    .chunks_mut(chunk)
-                    .zip(coefficients.chunks(chunk))
-                {
-                    let _copy = scope.spawn(move || {
-                        let _ = slots.write_copy_of_slice(values);
-                    });
-                }
-                Ok::<_, AkitaMetalError>(())
-            })?;
-            // SAFETY: the chunk pairs cover every coefficient, and the scope
-            // joined every copy.
-            let coefficients = unsafe { source.assume_init()? };
             let ntt_tables: Vec<_> = twiddles
                 .negacyclic_tables()
                 .into_iter()
@@ -118,23 +94,31 @@ impl DeviceOneHotNttKey {
                 .collect();
             let ntt_tables = DeviceBuffer::from_slice(device, &ntt_tables)?;
             let device_prime = DevicePrime::from(prime);
-            let mut batch = Batch::new(device)?;
-            // SAFETY: each group reads one complete 512-coefficient ring and
-            // writes all eight limb spectra. Fp128 stores canonical little-endian
-            // limbs, matching the shader's uint4 view. All bindings live to wait.
-            unsafe {
-                batch.dispatch_unchecked(
-                    pipeline,
-                    &[
-                        Binding::buffer(&coefficients),
-                        Binding::buffer(&ntt_tables),
-                        Binding::buffer(&transformed),
-                        Binding::value(&device_prime),
-                    ],
-                    Grid::linear(threads, D / 2),
-                )?;
-            }
-            let _ = batch.commit_and_wait()?;
+            let transform = |coefficients: &DeviceBuffer<Prime128Offset6A23801F>| {
+                let mut batch = Batch::new(device)?;
+                // SAFETY: each group reads one complete 512-coefficient ring
+                // and writes all eight limb spectra. Fp128 stores canonical
+                // little-endian limbs, matching the shader's uint4 view. All
+                // bindings live to wait.
+                unsafe {
+                    batch.dispatch_unchecked(
+                        pipeline,
+                        &[
+                            Binding::buffer(coefficients),
+                            Binding::buffer(&ntt_tables),
+                            Binding::buffer(&transformed),
+                            Binding::value(&device_prime),
+                        ],
+                        Grid::linear(threads, D / 2),
+                    )?;
+                }
+                batch.commit_and_wait()
+            };
+            // The field key is half a gigabyte at D = 512 and 2^16 positions,
+            // and the first commitment window waits for this transform: the
+            // device reads a page-aligned key where it lies.
+            // SAFETY: the transform only reads the coefficients.
+            let _ = unsafe { DeviceBuffer::with_view(device, coefficients, transform) }??;
         }
         // SAFETY: successful completion writes every word; an empty key has
         // no logical elements to initialize.
