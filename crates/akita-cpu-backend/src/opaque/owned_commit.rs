@@ -10,6 +10,11 @@ use akita_types::FpExtEncoding;
 use jolt_field::{CanonicalEncoding, Field, Unreduced, WithCommitAccumulator};
 use std::sync::Arc;
 
+/// Width of the pool that builds the opening's setup transforms beside a
+/// commitment (`AKITA_PREWARM_OPENING_NTT=1`).
+#[cfg(feature = "parallel")]
+const PREWARM_THREADS: usize = 2;
+
 impl<F, E> CpuBackend<F, E>
 where
     F: Field
@@ -166,7 +171,21 @@ where
         };
         let (committed_group, prover_state) = std::thread::scope(|scope| {
             let warm = planned.as_ref().map(|planned| {
-                scope.spawn(move || warm_joined_ntt_requirements(self, prepared, planned))
+                scope.spawn(move || {
+                    // The transforms are due when the opening starts, long
+                    // after this commitment ends. On the caller's pool they
+                    // would take every core for the commitment's first
+                    // tenth of a second, when its own first steps need them.
+                    #[cfg(feature = "parallel")]
+                    if let Ok(pool) = rayon::ThreadPoolBuilder::new()
+                        .num_threads(PREWARM_THREADS)
+                        .build()
+                    {
+                        return pool
+                            .install(|| warm_joined_ntt_requirements(self, prepared, planned));
+                    }
+                    warm_joined_ntt_requirements(self, prepared, planned)
+                })
             });
             let committed =
                 executor.execute_full_via_outer_image(self, profile, &sources, Some(accepted));
