@@ -835,6 +835,127 @@ unsafe fn pointwise_dot_acc_i32_count<const COUNT: usize>(
     }
 }
 
+/// One pass of [`crate::ntt::tile_dot::accumulate`] over a tile of columns.
+///
+/// For every lane group, limb and column, the twelve products of the key
+/// vectors with the column's input vectors are summed in `i64` lanes; the
+/// sum's high word times `weight = 2^32 mod p` plus its low word, congruent
+/// to the sum, is added to the column's `i64` sums.
+///
+/// # Safety
+///
+/// `key` must be valid for `groups * limbs * 12` four-lane vectors, every
+/// pointer of `inputs` for twelve runs of `groups` vectors `input_stride`
+/// words apart, and the pointer of `sums` at the same index for
+/// `groups * limbs` exclusive four-lane `i64` vectors; the two slices must
+/// have one length. Key lanes must lie in `[-p/2, p/2]`
+/// and input lanes in `(-p, p)` for a prime `p < 2^30`, which keeps every
+/// sum of twelve products below `2^63`.
+pub(crate) unsafe fn tile_dot_acc_i32(
+    sums: &[*mut i64],
+    key: *const i32,
+    inputs: &[*const i32],
+    input_stride: usize,
+    limbs: usize,
+    groups: usize,
+    weight: i32,
+) {
+    tile_dot_acc_i32_passes(
+        sums,
+        key,
+        inputs,
+        input_stride,
+        limbs,
+        groups,
+        vdup_n_s32(weight),
+    );
+}
+
+// Out of line with the weight as a vector argument: inlined beside the
+// broadcast, the fold's widening multiply-add is rewritten as a 64-bit
+// multiply by a sign-extended scalar, which has no vector form and is done
+// lane by lane in general registers. Columns are reached through their own
+// pointers rather than a stride so no prefetch runs past the last column.
+#[inline(never)]
+unsafe fn tile_dot_acc_i32_passes(
+    sums: &[*mut i64],
+    mut key: *const i32,
+    inputs: &[*const i32],
+    input_stride: usize,
+    limbs: usize,
+    groups: usize,
+    weight: int32x2_t,
+) {
+    const SLOTS: usize = crate::ntt::tile_dot::SLOTS;
+    debug_assert_eq!(sums.len(), inputs.len());
+    for group in 0..groups {
+        for limb in 0..limbs {
+            let key_vectors: [int32x4_t; SLOTS] =
+                core::array::from_fn(|slot| vld1q_s32(key.add(slot * 4)));
+            key = key.add(SLOTS * 4);
+            for (&sums, &input) in sums.iter().zip(inputs) {
+                let input = input.add(group * 4);
+                let mut low = vdupq_n_s64(0);
+                let mut high = vdupq_n_s64(0);
+                for (slot, &key_vector) in key_vectors.iter().enumerate() {
+                    let input_vector = vld1q_s32(input.add(slot * input_stride));
+                    low = vmlal_s32(low, vget_low_s32(key_vector), vget_low_s32(input_vector));
+                    high = vmlal_high_s32(high, key_vector, input_vector);
+                }
+                let sums = sums.add((group * limbs + limb) * 4);
+                let low_words = vmovl_u32(vmovn_u64(vreinterpretq_u64_s64(low)));
+                let high_words = vmovl_u32(vmovn_u64(vreinterpretq_u64_s64(high)));
+                let low_sums = vaddq_s64(vld1q_s64(sums), vreinterpretq_s64_u64(low_words));
+                let high_sums =
+                    vaddq_s64(vld1q_s64(sums.add(2)), vreinterpretq_s64_u64(high_words));
+                vst1q_s64(sums, vmlal_s32(low_sums, vshrn_n_s64::<32>(low), weight));
+                vst1q_s64(
+                    sums.add(2),
+                    vmlal_s32(high_sums, vshrn_n_s64::<32>(high), weight),
+                );
+            }
+        }
+    }
+}
+
+/// [`crate::ntt::tile_dot::reduce`] for one limb: `out[4g..4g + 4]` is the
+/// Montgomery residue, in `(-p, p)`, of the four `i64` sums at
+/// `sums + g * stride`.
+///
+/// # Safety
+///
+/// `sums` must be valid for four `i64` lanes at every `g * stride` with
+/// `g < groups`, each below `2^61` in magnitude, and `out` for `4 * groups`
+/// writable `i32` lanes. The modulus must satisfy `3 <= p < 2^30`.
+pub(crate) unsafe fn tile_dot_reduce_i32(
+    sums: *const i64,
+    stride: usize,
+    out: *mut i32,
+    groups: usize,
+    p: i32,
+    pinv: i32,
+) {
+    let m = Modulus::new(p);
+    let pinv_q = vdupq_n_s32(pinv);
+    let one = vdupq_n_s32(1);
+    for group in 0..groups {
+        let low_pair = vld1q_s64(sums.add(group * stride));
+        let high_pair = vld1q_s64(sums.add(group * stride + 2));
+        let low = vcombine_s32(vmovn_s64(low_pair), vmovn_s64(high_pair));
+        let high = vcombine_s32(vshrn_n_s64::<32>(low_pair), vshrn_n_s64::<32>(high_pair));
+        // sum = high * 2^32 + low, and the unsigned low word is its signed
+        // reading plus 2^32 * carry: sum / 2^32 is high + carry plus the
+        // Montgomery reduction of the signed low word, below 2^31 in all.
+        let carry = vreinterpretq_s32_u32(vshrq_n_u32::<31>(vreinterpretq_u32_s32(low)));
+        let reduced_low = mont_mul_4x_i32(low, one, m.p, pinv_q);
+        let residue = vaddq_s32(vaddq_s32(high, carry), reduced_low);
+        vst1q_s32(
+            out.add(group * 4),
+            centered_reduce_4x_i32(residue, m.p, m.reciprocal),
+        );
+    }
+}
+
 /// Convert signed i8 coefficients directly into an i32 Montgomery limb.
 ///
 /// # Safety
