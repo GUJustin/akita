@@ -20,6 +20,19 @@ pub(super) const LIMBS: usize = 8;
 pub(super) const PREPARE_KEY: &str = "akita_onehot_prepare_key_fp128";
 pub(super) const ROWS: usize = D / 16;
 
+/// Positions one reconstruction covers. Centering must recover the integer
+/// convolution without wraparound; the bound is rounded down to complete
+/// lazy-dot batches, which is 252 positions for the current Q128 prime and
+/// six-product batch.
+#[expect(
+    clippy::arithmetic_side_effects,
+    reason = "the divisors are nonzero constants"
+)]
+pub(super) fn reconstruction_positions(modulus: i32) -> usize {
+    let max_positions = (modulus.max(0) as usize / 2) / (ROWS * u16::MAX as usize);
+    max_positions / I32_LAZY_DOT_BATCH * I32_LAZY_DOT_BATCH
+}
+
 /// All rings of a flat Fp128 key, split into 16-bit limbs and transformed.
 ///
 /// Preparation depends only on the supplied key. A commitment may view any
@@ -59,11 +72,7 @@ impl DeviceOneHotNttKey {
         }
         let prime = NttPrime::new(modulus);
         let twiddles = NttTwiddles::<i32, D>::compute(prime);
-        // Centering must recover the integer convolution without wraparound.
-        // Round down to complete lazy-dot batches; this is 252 positions for
-        // the current Q128 prime and six-product batch.
-        let max_positions = (modulus as usize / 2) / (ROWS * u16::MAX as usize);
-        let reconstruction_positions = max_positions / I32_LAZY_DOT_BATCH * I32_LAZY_DOT_BATCH;
+        let reconstruction_positions = reconstruction_positions(modulus);
         if reconstruction_positions == 0 || I32_LAZY_DOT_BATCH > 8 {
             return Err(AkitaMetalError::Shape(
                 "the NTT prime/dot batch cannot support the limb reconstruction bound".into(),

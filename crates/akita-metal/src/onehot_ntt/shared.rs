@@ -3,6 +3,7 @@
 use std::mem::MaybeUninit;
 use std::time::Duration;
 
+use super::key::reconstruction_positions;
 use super::{
     CommitLayout, CommitParams, DeviceOneHotNttKey, SourceParams, COMBINE, D, F,
     I32_LAZY_DOT_BATCH, MAX_BATCH_PARTS, Q128_RAW_PRIMES,
@@ -56,6 +57,30 @@ pub(super) fn instances() -> Vec<Instance> {
         .collect()
 }
 
+/// Residue limbs the dot writes per output coefficient.
+const RESIDUE_LIMBS: usize = 8;
+
+/// Workspace bytes one output ring takes.
+#[derive(Clone, Copy)]
+struct RingBytes {
+    /// In each reconstruction part of a batch: its spectra, residues and
+    /// partial sums.
+    per_part: usize,
+    /// Once per commit: its output and its source-map entry.
+    per_commit: usize,
+}
+
+impl RingBytes {
+    fn new(reconstruction_positions: usize) -> Option<Self> {
+        let limbs = checked::sum([reconstruction_positions, RESIDUE_LIMBS])?;
+        let ring = checked::product([D, size_of::<F>()])?;
+        Some(Self {
+            per_part: checked::sum([checked::product([limbs, D, size_of::<u32>()])?, ring])?,
+            per_commit: checked::sum([ring, size_of::<u32>()])?,
+        })
+    }
+}
+
 struct Buffers {
     // These never expose host reads. Each GPU consumer follows its writer in
     // the same batch. The source marks every ring-position cell in `occupied`
@@ -82,6 +107,24 @@ impl<'a> SharedKeyNttWorkspace<'a> {
             metal,
             buffers: None,
         }
+    }
+
+    /// Most output rings (source blocks times columns, at rank one) of one
+    /// commit from `sources` sources that [`Self::try_commit`] admits. It
+    /// declines a commit whose single reconstruction part exceeds the
+    /// workspace, so a caller that windows its sources keeps a window at or
+    /// below this.
+    pub fn max_rings(sources: usize) -> usize {
+        Q128_RAW_PRIMES
+            .first()
+            .and_then(|&modulus| RingBytes::new(reconstruction_positions(modulus)))
+            .and_then(|bytes| {
+                let metadata = checked::product([sources, size_of::<SourceParams>()])?;
+                WORKSPACE_BYTES
+                    .checked_sub(metadata)?
+                    .checked_div(checked::sum([bytes.per_part, bytes.per_commit])?)
+            })
+            .unwrap_or(0)
     }
 
     /// Commits in the existing source/block/A-row/coefficient order.
@@ -139,24 +182,20 @@ impl<'a> SharedKeyNttWorkspace<'a> {
         let spectrum_per_part =
             checked::product([layout.rings, matrix.reconstruction_positions, D])
                 .ok_or_else(|| AkitaMetalError::Shape("source spectrum extent overflows".into()))?;
-        let residue_per_part = checked::product([layout.rings, 8, D])
+        let residue_per_part = checked::product([layout.rings, RESIDUE_LIMBS, D])
             .ok_or_else(|| AkitaMetalError::Shape("residue extent overflows".into()))?;
-        let per_part_bytes = [
-            checked::product([spectrum_per_part, size_of::<u32>()]),
-            checked::product([residue_per_part, size_of::<u32>()]),
-            checked::product([layout.len, size_of::<F>()]),
-        ]
-        .into_iter()
-        .try_fold(0usize, |sum, value| checked::sum([sum, value?]))
-        .ok_or_else(|| AkitaMetalError::Shape("workspace part extent overflows".into()))?;
-        let fixed_bytes = [
-            checked::product([layout.len, size_of::<F>()]),
-            checked::product([layout.layouts.len(), size_of::<SourceParams>()]),
-            checked::product([layout.source_map.len(), size_of::<u32>()]),
-        ]
-        .into_iter()
-        .try_fold(0usize, |sum, value| checked::sum([sum, value?]))
-        .ok_or_else(|| AkitaMetalError::Shape("workspace metadata extent overflows".into()))?;
+        let ring_bytes = RingBytes::new(matrix.reconstruction_positions);
+        let per_part_bytes = ring_bytes
+            .and_then(|bytes| checked::product([layout.rings, bytes.per_part]))
+            .ok_or_else(|| AkitaMetalError::Shape("workspace part extent overflows".into()))?;
+        let fixed_bytes = ring_bytes
+            .and_then(|bytes| {
+                checked::sum([
+                    checked::product([layout.rings, bytes.per_commit])?,
+                    checked::product([layout.layouts.len(), size_of::<SourceParams>()])?,
+                ])
+            })
+            .ok_or_else(|| AkitaMetalError::Shape("workspace metadata extent overflows".into()))?;
         let Some(available) = WORKSPACE_BYTES.checked_sub(fixed_bytes) else {
             return Ok(None);
         };
