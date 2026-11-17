@@ -23,7 +23,7 @@ use super::prime::{MontCoeff, NttPrime};
 use super::NttKernelPlan;
 
 /// Key positions per batch. With key coefficients centered in `[-p/2, p/2]`
-/// and input coefficients in `(-p, p)`, this many products sum below `2^63`
+/// and input coefficients in `[-p, p]`, this many products sum below `2^63`
 /// for every prime below `2^30`.
 pub const SLOTS: usize = 12;
 
@@ -99,7 +99,7 @@ pub fn write_key<const D: usize>(
 }
 
 /// Writes `ring` as position `slot` of a column's input. Coefficients must
-/// be in `(-p, p)`.
+/// be in `[-p, p]`.
 ///
 /// # Panics
 ///
@@ -111,7 +111,7 @@ pub fn write_input<const D: usize>(input: &mut [i32], slot: usize, ring: &[MontC
 }
 
 /// Position `slot` of a column's input of degree `d`, for a transform to
-/// write in place. Values must be in `(-p, p)`.
+/// write in place. Values must be in `[-p, p]`.
 ///
 /// # Panics
 ///
