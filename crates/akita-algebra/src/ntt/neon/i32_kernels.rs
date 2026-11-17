@@ -876,10 +876,16 @@ pub(crate) unsafe fn tile_dot_acc_i32(
 // multiply by a sign-extended scalar, which has no vector form and is done
 // lane by lane in general registers. Columns are reached through their own
 // pointers rather than a stride so no prefetch runs past the last column.
+//
+// A column's twelve input vectors of one lane group stay in registers while
+// the limbs' key vectors stream past them in memory order. The other way
+// round (the key in registers, every limb re-reading the inputs from twelve
+// rings) took a third more cycles per product on both core types. Each half
+// keeps two partial sums, which shortens the multiply-accumulate chains.
 #[inline(never)]
 unsafe fn tile_dot_acc_i32_passes(
     sums: &[*mut i64],
-    mut key: *const i32,
+    key: *const i32,
     inputs: &[*const i32],
     input_stride: usize,
     limbs: usize,
@@ -887,21 +893,34 @@ unsafe fn tile_dot_acc_i32_passes(
     weight: int32x2_t,
 ) {
     const SLOTS: usize = crate::ntt::tile_dot::SLOTS;
+    const _: () = assert!(SLOTS.is_multiple_of(2));
     debug_assert_eq!(sums.len(), inputs.len());
     for group in 0..groups {
-        for limb in 0..limbs {
-            let key_vectors: [int32x4_t; SLOTS] =
-                core::array::from_fn(|slot| vld1q_s32(key.add(slot * 4)));
-            key = key.add(SLOTS * 4);
-            for (&sums, &input) in sums.iter().zip(inputs) {
-                let input = input.add(group * 4);
-                let mut low = vdupq_n_s64(0);
-                let mut high = vdupq_n_s64(0);
-                for (slot, &key_vector) in key_vectors.iter().enumerate() {
-                    let input_vector = vld1q_s32(input.add(slot * input_stride));
-                    low = vmlal_s32(low, vget_low_s32(key_vector), vget_low_s32(input_vector));
-                    high = vmlal_high_s32(high, key_vector, input_vector);
+        let group_key = key.add(group * limbs * SLOTS * 4);
+        for (&sums, &input) in sums.iter().zip(inputs) {
+            let input = input.add(group * 4);
+            // Both operands as half vectors: with whole input vectors the
+            // high halves are hoisted out of the limb loop anyway, and every
+            // key vector then pays an extract to meet them.
+            let input_halves: [(int32x2_t, int32x2_t); SLOTS] = core::array::from_fn(|slot| {
+                let vector = vld1q_s32(input.add(slot * input_stride));
+                (vget_low_s32(vector), vget_high_s32(vector))
+            });
+            for limb in 0..limbs {
+                let key = group_key.add(limb * SLOTS * 4);
+                let mut low = [vdupq_n_s64(0); 2];
+                let mut high = [vdupq_n_s64(0); 2];
+                for pair in 0..SLOTS / 2 {
+                    for side in 0..2 {
+                        let slot = 2 * pair + side;
+                        let (input_low, input_high) = input_halves[slot];
+                        low[side] = vmlal_s32(low[side], vld1_s32(key.add(slot * 4)), input_low);
+                        high[side] =
+                            vmlal_s32(high[side], vld1_s32(key.add(slot * 4 + 2)), input_high);
+                    }
                 }
+                let low = vaddq_s64(low[0], low[1]);
+                let high = vaddq_s64(high[0], high[1]);
                 let sums = sums.add((group * limbs + limb) * 4);
                 let low_words = vmovl_u32(vmovn_u64(vreinterpretq_u64_s64(low)));
                 let high_words = vmovl_u32(vmovn_u64(vreinterpretq_u64_s64(high)));
